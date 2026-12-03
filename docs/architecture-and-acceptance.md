@@ -55,3 +55,11 @@ The migration was applied to the existing Cloudflare D1 database `symbiotyc-cont
 ### Remaining F2 gap
 This is a deployed data model, not yet a usable Worker Registry service. The deployed Control Plane currently has no registration, heartbeat, lease renewal, drain, revoke or worker lookup API routes. Do not mark F2 complete until those routes exist and pass integration tests against the live D1 schema.
 
+## Worker credential boundary — migration 0002
+
+Migration `0002_worker_credentials.sql` adds `compute_worker_credentials`. It stores only a 64-character lowercase SHA-256 token hash, never the raw worker secret; scopes are validated JSON objects; foreign keys bind credentials to registered workers; a partial unique index permits only one active credential per worker, allowing explicit revoke-then-rotate.
+
+The migration was applied to the same production D1 database and recorded in `compute_schema_migrations`. Live negative probes rejected a short hash and non-object scopes JSON; the credentials table remains empty. Linux CI run `47062306896` passed all 11 schema tests and emitted receipt artifact `15696659295`.
+
+This is storage groundwork only. Credential issuance, one-time secret delivery, hashing, verification, rotation and revocation endpoints are not implemented. Do not issue credentials or accept worker heartbeats until those flows are implemented and reviewed.
+

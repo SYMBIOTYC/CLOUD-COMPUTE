@@ -1,0 +1,85 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+import { verifyGitHubActionsOidc } from "../services/control-plane/github-oidc.mjs";
+
+const EXPECTED = {
+  audience: "symbiotyc-cloud-control-plane",
+  repository: "SYMBIOTYC/CLOUD-COMPUTE",
+  ref: "refs/heads/main",
+  workflowRef: "SYMBIOTYC/CLOUD-COMPUTE/.github/workflows/linux-ci.yml@refs/heads/main",
+};
+
+function base64url(value) {
+  return Buffer.from(value).toString("base64url");
+}
+
+async function signedToken(overrides = {}, keyPair) {
+  const keys = keyPair || await webcrypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const jwk = await webcrypto.subtle.exportKey("jwk", keys.publicKey);
+  jwk.kid = "test-key";
+  const now = 1796280000;
+  const claims = {
+    iss: "https://token.actions.githubusercontent.com",
+    aud: EXPECTED.audience,
+    sub: "repo:SYMBIOTYC/CLOUD-COMPUTE:ref:refs/heads/main",
+    repository: EXPECTED.repository,
+    ref: EXPECTED.ref,
+    workflow_ref: EXPECTED.workflowRef,
+    event_name: "push",
+    iat: now - 10,
+    nbf: now - 10,
+    exp: now + 300,
+    ...overrides,
+  };
+  const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "test-key" }));
+  const payload = base64url(JSON.stringify(claims));
+  const signingInput = header + "." + payload;
+  const signature = await webcrypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    keys.privateKey,
+    new TextEncoder().encode(signingInput),
+  );
+  return {
+    token: signingInput + "." + Buffer.from(signature).toString("base64url"),
+    jwks: { keys: [jwk] },
+    keys,
+    claims,
+  };
+}
+
+test("accepts a correctly signed GitHub Actions token for the exact repo, ref and workflow", async () => {
+  const signed = await signedToken();
+  assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), true);
+});
+
+test("rejects a token from another repository", async () => {
+  const signed = await signedToken({ repository: "attacker/other", sub: "repo:attacker/other:ref:refs/heads/main" });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+});
+
+test("rejects a token from a non-protected ref", async () => {
+  const signed = await signedToken({ ref: "refs/pull/123/merge", sub: "repo:SYMBIOTYC/CLOUD-COMPUTE:ref:refs/pull/123/merge" });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+});
+
+test("rejects a token issued to another workflow", async () => {
+  const signed = await signedToken({ workflow_ref: "SYMBIOTYC/CLOUD-COMPUTE/.github/workflows/other.yml@refs/heads/main" });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+});
+
+test("rejects expired tokens", async () => {
+  const signed = await signedToken({ exp: 1796279999 });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+});
+
+test("rejects a modified signature", async () => {
+  const signed = await signedToken();
+  const parts = signed.token.split(".");
+  parts[2] = (parts[2][0] === "A" ? "B" : "A") + parts[2].slice(1);
+  assert.equal(await verifyGitHubActionsOidc(parts.join("."), { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+});

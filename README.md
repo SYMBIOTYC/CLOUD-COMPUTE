@@ -44,3 +44,7 @@ The additive D1 schema is implemented in [migration 0001](migrations/0001_worker
 
 See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 
+## Worker credentials
+
+[Migration 0002](migrations/0002_worker_credentials.sql) adds per-worker credential storage with SHA-256 hashes only, scoped JSON and one active credential per worker. Issuance and authentication endpoints are not implemented yet; no raw worker tokens have been created.
+

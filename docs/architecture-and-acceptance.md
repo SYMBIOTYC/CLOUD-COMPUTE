@@ -32,3 +32,26 @@ This repository defines the shared compute control-plane contracts. It is not it
 5. Persistent worker is registered and health-checked through the approved control plane.
 
 A successful GitHub-hosted CI run proves repository CI only. It does not prove production compute capacity.
+
+## Worker Registry schema — implementation evidence
+
+The first additive D1 migration is implemented at `migrations/0001_worker_registry.sql` and tested by `tests/test_worker_registry_schema.py`.
+
+It creates:
+- `compute_workers`: identity, runtime, architecture, software version, bounded concurrency, state and heartbeat timestamps;
+- `compute_worker_capabilities`: worker-to-capability relation;
+- `compute_worker_leases`: job assignment lease with status, generation and time-window checks;
+- `compute_worker_events`: append-only worker lifecycle journal;
+- `compute_schema_migrations`: migration version ledger.
+
+The migration was applied to the existing Cloudflare D1 database `symbiotyc-control-state` (EU jurisdiction), already bound to the deployed Control Plane. The migration ledger records `0001_worker_registry`. The operation was additive and did not modify existing application tables.
+
+### Verification evidence
+- GitHub Actions Linux CI run `47061850361` completed successfully.
+- Eight Python/SQLite tests passed, including migration idempotency, worker/capability registration, invalid state and concurrency rejection, foreign-key enforcement, invalid lease window rejection, and append-only event behavior.
+- Live D1 negative probes rejected invalid state, zero concurrency, orphan capability, orphan lease and invalid lease time window.
+- Post-probe counts remained zero for workers, capabilities, leases and events; no synthetic worker or job was left in production data.
+
+### Remaining F2 gap
+This is a deployed data model, not yet a usable Worker Registry service. The deployed Control Plane currently has no registration, heartbeat, lease renewal, drain, revoke or worker lookup API routes. Do not mark F2 complete until those routes exist and pass integration tests against the live D1 schema.
+

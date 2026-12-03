@@ -63,3 +63,13 @@ The migration was applied to the same production D1 database and recorded in `co
 
 This is storage groundwork only. Credential issuance, one-time secret delivery, hashing, verification, rotation and revocation endpoints are not implemented. Do not issue credentials or accept worker heartbeats until those flows are implemented and reviewed.
 
+## Authentication primitives and source-control baseline
+
+The deployed Control Plane source was snapshotted into `services/control-plane/worker.mjs` before further changes. Two isolated security modules are now in source control:
+- `services/control-plane/github-oidc.mjs`: validates RS256 GitHub Actions OIDC signatures and enforces exact issuer, audience, repository, protected ref, workflow reference, event type and token age.
+- `services/worker-registry/auth.mjs`: generates 256-bit `swk_` worker credentials, stores SHA-256 hashes only, parses Bearer headers and verifies tokens with Web Crypto.
+
+Linux CI run `47063037080` passed 11 schema tests, 5 worker-credential tests and 6 OIDC trust tests (22 total); receipt artifact `15697693610`.
+
+These modules are tested source code only. They are not yet wired into the deployed Control Plane Worker, no GitHub OIDC permission has been granted to the integration workflow, no public Worker endpoint has been enabled for registry operations, and no worker token has been issued. The deployed API still lacks registration, heartbeat, drain, revoke and credential-rotation routes.
+

@@ -42,6 +42,10 @@ jobs:
         shell: bash
         run: node --test tests/worker_registry_auth.test.mjs
 
+      - name: Run GitHub OIDC trust tests
+        shell: bash
+        run: node --test tests/github_oidc.test.mjs
+
       - name: Write execution receipt
         shell: bash
         env:

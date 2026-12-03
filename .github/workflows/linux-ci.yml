@@ -38,6 +38,10 @@ jobs:
         shell: bash
         run: python3 -m unittest discover -s tests -v
 
+      - name: Run worker credential unit tests
+        shell: bash
+        run: node --test tests/worker_registry_auth.test.mjs
+
       - name: Write execution receipt
         shell: bash
         env:

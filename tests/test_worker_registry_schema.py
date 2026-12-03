@@ -95,6 +95,65 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
                  "2026-12-03T01:00:00Z", "2026-12-03T02:00:00Z"),
             )
 
+
+    def test_worker_credentials_store_only_a_sha256_hash(self):
+        self.create_worker()
+        self.db.execute(
+            "INSERT INTO compute_worker_credentials"
+            "(credential_id, worker_id, token_hash, scopes_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("credential-1", "worker-test-01", "a" * 64, '{"heartbeat":true}',
+             "2026-12-03T00:00:00Z"),
+        )
+        columns = {
+            row[1] for row in self.db.execute(
+                "PRAGMA table_info(compute_worker_credentials)"
+            ).fetchall()
+        }
+        self.assertIn("token_hash", columns)
+        self.assertNotIn("token", columns)
+
+    def test_worker_cannot_have_two_active_credentials(self):
+        self.create_worker()
+        self.db.execute(
+            "INSERT INTO compute_worker_credentials"
+            "(credential_id, worker_id, token_hash, scopes_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("credential-1", "worker-test-01", "a" * 64, '{}',
+             "2026-12-03T00:00:00Z"),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "INSERT INTO compute_worker_credentials"
+                "(credential_id, worker_id, token_hash, scopes_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("credential-2", "worker-test-01", "b" * 64, '{}',
+                 "2026-12-03T00:01:00Z"),
+            )
+
+    def test_revoked_credential_can_be_rotated(self):
+        self.create_worker()
+        self.db.execute(
+            "INSERT INTO compute_worker_credentials"
+            "(credential_id, worker_id, token_hash, scopes_json, created_at, revoked_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("credential-1", "worker-test-01", "a" * 64, '{}',
+             "2026-12-03T00:00:00Z", "2026-12-03T00:01:00Z"),
+        )
+        self.db.execute(
+            "INSERT INTO compute_worker_credentials"
+            "(credential_id, worker_id, token_hash, scopes_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("credential-2", "worker-test-01", "b" * 64, '{}',
+             "2026-12-03T00:02:00Z"),
+        )
+        count = self.db.execute(
+            "SELECT COUNT(*) FROM compute_worker_credentials "
+            "WHERE worker_id = ? AND revoked_at IS NULL",
+            ("worker-test-01",),
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+
     def test_worker_event_log_is_append_only(self):
         self.create_worker()
         self.db.execute(

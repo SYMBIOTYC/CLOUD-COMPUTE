@@ -3,20 +3,21 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATION = ROOT / "migrations" / "0001_worker_registry.sql"
+MIGRATIONS = sorted((ROOT / "migrations").glob("*.sql"))
 
 
 class WorkerRegistrySchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not MIGRATION.is_file():
-            raise AssertionError(f"Missing additive D1 migration: {MIGRATION}")
-        cls.sql = MIGRATION.read_text(encoding="utf-8")
+        if not MIGRATIONS:
+            raise AssertionError("Missing additive D1 migrations")
+        cls.sql = [path.read_text(encoding="utf-8") for path in MIGRATIONS]
 
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.executescript(self.sql)
+        for migration_sql in self.sql:
+            self.db.executescript(migration_sql)
 
     def tearDown(self):
         self.db.close()
@@ -43,7 +44,8 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         )
 
     def test_migration_is_idempotent(self):
-        self.db.executescript(self.sql)
+        for migration_sql in self.sql:
+            self.db.executescript(migration_sql)
 
     def test_registers_worker_and_capability(self):
         self.create_worker()

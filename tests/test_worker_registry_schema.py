@@ -1,0 +1,117 @@
+import sqlite3
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATION = ROOT / "migrations" / "0001_worker_registry.sql"
+
+
+class WorkerRegistrySchemaTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not MIGRATION.is_file():
+            raise AssertionError(f"Missing additive D1 migration: {MIGRATION}")
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.executescript(self.sql)
+
+    def tearDown(self):
+        self.db.close()
+
+    def create_worker(self, worker_id="worker-test-01", **overrides):
+        values = {
+            "worker_id": worker_id,
+            "display_name": "Test CPU worker",
+            "runtime": "linux-process",
+            "os_arch": "linux-x86_64",
+            "software_version": "0.1.0",
+            "max_concurrency": 2,
+            "state": "registered",
+            "labels_json": "{}",
+            "created_at": "2026-12-03T00:00:00Z",
+            "updated_at": "2026-12-03T00:00:00Z",
+        }
+        values.update(overrides)
+        columns = ", ".join(values)
+        placeholders = ", ".join("?" for _ in values)
+        self.db.execute(
+            f"INSERT INTO compute_workers ({columns}) VALUES ({placeholders})",
+            tuple(values.values()),
+        )
+
+    def test_migration_is_idempotent(self):
+        self.db.executescript(self.sql)
+
+    def test_registers_worker_and_capability(self):
+        self.create_worker()
+        self.db.execute(
+            "INSERT INTO compute_worker_capabilities(worker_id, capability, created_at) "
+            "VALUES (?, ?, ?)",
+            ("worker-test-01", "image-processing", "2026-12-03T00:00:00Z"),
+        )
+        row = self.db.execute(
+            "SELECT state, max_concurrency FROM compute_workers WHERE worker_id = ?",
+            ("worker-test-01",),
+        ).fetchone()
+        self.assertEqual(row, ("registered", 2))
+
+    def test_rejects_unknown_worker_state(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.create_worker(state="running")
+
+    def test_rejects_non_positive_concurrency(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.create_worker(max_concurrency=0)
+
+    def test_capability_requires_registered_worker(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "INSERT INTO compute_worker_capabilities(worker_id, capability, created_at) "
+                "VALUES (?, ?, ?)",
+                ("missing-worker", "image-processing", "2026-12-03T00:00:00Z"),
+            )
+
+    def test_lease_requires_valid_time_window(self):
+        self.create_worker()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "INSERT INTO compute_worker_leases"
+                "(lease_id, worker_id, job_id, status, issued_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("lease-1", "worker-test-01", "job-1", "active",
+                 "2026-12-03T01:00:00Z", "2026-12-03T01:00:00Z"),
+            )
+
+    def test_lease_requires_existing_worker(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "INSERT INTO compute_worker_leases"
+                "(lease_id, worker_id, job_id, status, issued_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("lease-1", "missing-worker", "job-1", "active",
+                 "2026-12-03T01:00:00Z", "2026-12-03T02:00:00Z"),
+            )
+
+    def test_worker_event_log_is_append_only(self):
+        self.create_worker()
+        self.db.execute(
+            "INSERT INTO compute_worker_events"
+            "(event_id, worker_id, event_type, payload_json, occurred_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("event-1", "worker-test-01", "registered", "{}", "2026-12-03T00:00:00Z"),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "UPDATE compute_worker_events SET event_type = 'tampered' WHERE event_id = 'event-1'"
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "DELETE FROM compute_worker_events WHERE event_id = 'event-1'"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

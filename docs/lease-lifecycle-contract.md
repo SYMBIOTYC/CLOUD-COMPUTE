@@ -51,7 +51,7 @@ Success: `201 Created`
 }
 ```
 
-The server generates `leaseId`, timestamps, and generation. Clients cannot choose any of these fields. Before insertion, the same atomic D1 batch must transition stale active leases to `expired`; then conditionally insert only if the worker remains eligible, capacity is available, and the job has no other active lease. A partial unique index on `job_id WHERE status='active'` is the final duplicate-job guard. The insert must compute `generation = MAX(generation for this job) + 1` after stale leases are expired.
+The server generates `leaseId`, timestamps, generation, and a unique transition ID for any expiry sweep. Clients cannot choose these fields. Before insertion, the same atomic D1 batch must transition stale active leases for the requested job to `expired`; then conditionally insert only if the worker remains eligible, the count of active leases with `expires_at > now` is below `max_concurrency`, and the job has no other active lease. A partial unique index on `job_id WHERE status='active'` is the final duplicate-job guard. The insert must compute `generation = MAX(generation for this job) + 1` after the matching stale lease has been expired. Stale active leases for the target worker may also be expired in that batch so they do not accumulate as active rows; capacity checks must still explicitly exclude `expires_at <= now`.
 
 Errors:
 - `400 invalid_body | invalid_worker_id | invalid_job_id | invalid_ttl`
@@ -128,7 +128,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_compute_worker_leases_one_active_job
 
 Before applying it, migration tests must prove existing data contains no duplicate active `job_id` values. Do not silently delete or rewrite conflicting production rows.
 
-D1 `batch()` is the transaction boundary for each transition. The create sequence must expire stale rows, perform one guarded `INSERT ... SELECT` with worker state/capacity/job checks, and append an event only when the insert changed exactly one row. Renew and release must use guarded updates and append an event only when exactly one row changed. A failed conditional write maps to a deterministic conflict after re-reading the current row; it must not emit an event.
+D1 `batch()` is the transaction boundary for each transition. The create sequence must expire stale rows relevant to the requested job (and may sweep the selected worker's stale leases), perform one guarded `INSERT ... SELECT` with worker state, unexpired-capacity, and job-uniqueness checks, and append a creation event only when the insert changed exactly one row. Expiry-sweep events are selected by that operation's `expired_transition_id`. Renew and release must use guarded updates and append an event only when exactly one row changed. A failed conditional write maps to a deterministic conflict after re-reading the current row; it must not emit an event. Worker revocation must use its own `revoked_transition_id` to select exactly the leases changed by that revoke batch.
 
 Suggested event types: `lease_created`, `lease_renewed`, `lease_released`, `lease_expired`, `lease_revoked`. Payloads contain identifiers, generation, and transition metadata only—never bearer tokens or job secrets.
 
@@ -161,7 +161,7 @@ Renewal is naturally conditional on lease ID + generation + active state; caller
 7. Renew succeeds only for active, unexpired leases and does not change generation.
 8. Expired/released/revoked leases cannot be renewed.
 9. Release is same-generation idempotent; wrong generation conflicts.
-10. Worker revoke transitions active leases and credentials together; stale revoke/drain/lease operations cannot overwrite terminal states or append false events.
+10. Worker revoke expires overdue leases, then transitions all remaining active leases and credentials in the same batch; unique transition IDs prevent cross-request duplicate events even when timestamps collide. Stale revoke/drain/lease operations cannot overwrite terminal states or append false events.
 11. Every successful state transition has exactly one append-only event; failed transitions have none.
 12. OIDC negative tests reject wrong repository, ref, workflow, audience, issuer, and unauthenticated requests.
 13. SQLite transaction tests use the exact SQL intended for D1; API tests verify status and response contracts.

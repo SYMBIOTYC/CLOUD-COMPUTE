@@ -83,6 +83,9 @@ PR #13 adds source-level, GitHub Actions OIDC-protected administration routes:
 - Unknown workers return 404; unauthenticated requests return 401; attempts to drain a revoked worker return 409. Repeated requests for an already completed transition are idempotent.
 - Audit insertion is conditional on the worker-state update changing a row, preventing duplicate lifecycle events during concurrent requests. Event records remain protected by the existing append-only D1 triggers.
 
-PR #13 CI evidence: Linux CI and Bootstrap CI passed on head `9c6d7b0fab0da3dd08181b17a7736bf9e2e626a4`; the API contract suite passed all 16 tests, including signed OIDC admin authorization and drain/revoke behavior.
+PR #13 CI evidence: Linux CI and Bootstrap CI passed on final PR head `d5b697810026e43b296bc02403c989834b4c421c`; post-merge CI also passed on `f8a432dcce822f9ceef3aca3ae056ecc05ddee27`. The API contract suite passed all 16 tests, including signed OIDC admin authorization and drain/revoke behavior.
 
 This is source-and-CI evidence only. No production D1 data was changed, no worker credentials were issued or revoked, and the active Cloudflare Worker version was not deployed. Production HTTP integration remains blocked until secure ingress and OIDC environment configuration are provisioned.
+
+
+PR #15 adds three SQLite transaction-level regression tests using the same migrations and lifecycle SQL statements: drain preserves active credentials and emits only one event, revoke updates the worker and active credentials with an audit event, and a stale drain cannot overwrite a revoked worker or emit a false event. Both CI workflows passed on PR head `3657d90a0672897fef8db3fc60fd46a41c051bd7`; post-merge CI passed on `5889327a97e25fe26fa805496f4ac46d1713492d`. These tests validate SQLite statement semantics, not a live Cloudflare D1 endpoint.

@@ -12,6 +12,34 @@ export function isRegistrationPayloadTooLarge(rawBody) {
   return new TextEncoder().encode(rawBody).byteLength > 16384;
 }
 
+export async function readBoundedRegistrationBody(request, maxBytes = 16384) {
+  const reader = request.body?.getReader();
+  if (!reader) return { body: "", tooLarge: false };
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel("registration payload exceeds byte limit");
+        return { body: null, tooLarge: true };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { body: new TextDecoder("utf-8", { fatal: true }).decode(bytes), tooLarge: false };
+}
+
 export function validateWorkerRegistration(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return "invalid_body";
   const limits = { workerId: 128, displayName: 160, runtime: 80, osArch: 80, softwareVersion: 80 };
@@ -65,8 +93,11 @@ export async function handleWorkerRegistryRequest(request, env) {
     const declaredLength = Number(request.headers.get("content-length") || 0);
     if (declaredLength > 16384) return json({ ok: false, error: "payload_too_large" }, 413);
     let rawBody;
-    try { rawBody = await request.text(); } catch { return json({ ok: false, error: "invalid_body" }, 400); }
-    if (isRegistrationPayloadTooLarge(rawBody)) return json({ ok: false, error: "payload_too_large" }, 413);
+    try {
+      const bounded = await readBoundedRegistrationBody(request);
+      if (bounded.tooLarge) return json({ ok: false, error: "payload_too_large" }, 413);
+      rawBody = bounded.body;
+    } catch { return json({ ok: false, error: "invalid_body" }, 400); }
     let body;
     try { body = JSON.parse(rawBody); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const validationError = validateWorkerRegistration(body);

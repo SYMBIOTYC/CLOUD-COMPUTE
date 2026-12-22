@@ -369,3 +369,90 @@ test("requires GitHub OIDC authorization for every lease route", async () => {
     assert.equal(response.status, 401, path);
   }
 });
+
+
+function leaseLifecycleDb({ worker = null, lease = null, changes = [] } = {}) {
+  const calls = [];
+  return {
+    calls,
+    prepare(sql) {
+      const statement = {
+        sql, args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          if (sql.includes("FROM compute_workers") && sql.includes("WHERE worker_id=?")) return worker;
+          if (sql.includes("FROM compute_worker_leases") && sql.includes("WHERE lease_id=?")) return lease;
+          return null;
+        },
+      };
+      return statement;
+    },
+    async batch(statements) {
+      calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
+      return statements.map((statement, index) => ({
+        success: true, meta: { changes: changes[index] ?? 1 },
+      }));
+    },
+  };
+}
+
+async function withAdminDbRequest(request, db) {
+  const auth = await makeAdminAuth();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(auth.jwks);
+  try {
+    const response = await handleWorkerRegistryRequest(request, { ...adminConfig, STATE_DB: db });
+    return response;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test("creates a lease only through guarded worker capacity and job uniqueness checks", async () => {
+  const lease = {
+    lease_id: "lease-created-01", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 1, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const db = leaseLifecycleDb({
+    worker: { worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null },
+    lease,
+    changes: [0, 0, 1, 1],
+  });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases", {
+      method: "POST",
+      headers: { authorization: "Bearer placeholder", "content-type": "application/json" },
+      body: JSON.stringify({ workerId: "runner-01", jobId: "job-123", ttlSeconds: 300 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).lease.leaseId, "lease-created-01");
+  assert.equal(db.calls.length, 4);
+  assert.match(db.calls[2].sql, /max_concurrency/);
+  assert.match(db.calls[2].sql, /NOT EXISTS/);
+  assert.match(db.calls[3].sql, /WHERE lease_id=\? AND changes\(\)>0/);
+});
+
+test("returns same-generation release as idempotent without another transition", async () => {
+  const lease = {
+    lease_id: "lease-released-01", worker_id: "runner-01", job_id: "job-123",
+    status: "released", generation: 2, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: "2026-12-22T06:01:00.000Z", expired_at: null, revoked_at: null,
+  };
+  const db = leaseLifecycleDb({ lease });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-released-01/release", {
+      method: "POST",
+      headers: { authorization: "Bearer placeholder", "content-type": "application/json" },
+      body: JSON.stringify({ generation: 2 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).lease.status, "released");
+  assert.equal(db.calls.length, 0);
+});

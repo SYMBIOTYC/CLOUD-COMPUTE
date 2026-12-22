@@ -119,7 +119,9 @@ const adminConfig = {
   GITHUB_OIDC_WORKFLOW_REF: "SYMBIOTYC/CLOUD-COMPUTE/.github/workflows/linux-ci.yml@refs/heads/main",
 };
 
+let cachedAdminAuth;
 async function makeAdminAuth() {
+  if (cachedAdminAuth) return cachedAdminAuth;
   const keys = await webcrypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
@@ -144,10 +146,11 @@ async function makeAdminAuth() {
   const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
   const signingInput = header + "." + payload;
   const signature = await webcrypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(signingInput));
-  return {
+  cachedAdminAuth = {
     authorization: "Bearer " + signingInput + "." + Buffer.from(signature).toString("base64url"),
     jwks: { keys: [jwk] },
   };
+  return cachedAdminAuth;
 }
 
 function lifecycleDb(worker) {

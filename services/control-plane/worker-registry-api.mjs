@@ -134,6 +134,60 @@ export async function handleWorkerRegistryRequest(request, env) {
     return json({ ok: true, workerId: credential.worker_id, heartbeatAt: timestamp });
   }
 
+  const lifecycleMatch = /^\\/v1\\/registry\\/workers\\/([^/]+)\\/(drain|revoke)$/.exec(url.pathname);
+  if (lifecycleMatch && request.method === "POST") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    let workerId;
+    try { workerId = decodeURIComponent(lifecycleMatch[1]); } catch {
+      return json({ ok: false, error: "invalid_worker_id" }, 400);
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(workerId)) {
+      return json({ ok: false, error: "invalid_worker_id" }, 400);
+    }
+
+    const operation = lifecycleMatch[2];
+    const worker = await env.STATE_DB.prepare(
+      "SELECT worker_id,state,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+    ).bind(workerId).first();
+    if (!worker) return json({ ok: false, error: "worker_not_found" }, 404);
+
+    if (operation === "drain") {
+      if (worker.state === "revoked" || worker.revoked_at) {
+        return json({ ok: false, error: "worker_revoked" }, 409);
+      }
+      if (worker.state === "draining") {
+        return json({ ok: true, workerId, state: "draining" });
+      }
+      const timestamp = nowIso();
+      await env.STATE_DB.batch([
+        env.STATE_DB.prepare(
+          "UPDATE compute_workers SET state='draining',updated_at=? WHERE worker_id=? AND state NOT IN ('draining','revoked') AND revoked_at IS NULL"
+        ).bind(timestamp, workerId),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) VALUES(?,?,?,?,?)"
+        ).bind(id(), workerId, "worker_draining", JSON.stringify({ source: "github_actions_oidc", previousState: worker.state }), timestamp),
+      ]);
+      return json({ ok: true, workerId, state: "draining" });
+    }
+
+    if (worker.state === "revoked" && worker.revoked_at) {
+      return json({ ok: true, workerId, state: "revoked" });
+    }
+    const timestamp = nowIso();
+    await env.STATE_DB.batch([
+      env.STATE_DB.prepare(
+        "UPDATE compute_workers SET state='revoked',revoked_at=?,updated_at=? WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL"
+      ).bind(timestamp, timestamp, workerId),
+      env.STATE_DB.prepare(
+        "UPDATE compute_worker_credentials SET revoked_at=? WHERE worker_id=? AND revoked_at IS NULL"
+      ).bind(timestamp, workerId),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) VALUES(?,?,?,?,?)"
+      ).bind(id(), workerId, "worker_revoked", JSON.stringify({ source: "github_actions_oidc", previousState: worker.state }), timestamp),
+    ]);
+    return json({ ok: true, workerId, state: "revoked" });
+  }
+
   if (url.pathname === "/v1/registry/workers" && request.method === "GET") {
     if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     const result = await env.STATE_DB.prepare(

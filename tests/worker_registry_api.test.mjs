@@ -333,6 +333,9 @@ test("validates lease create identity and TTL boundaries", () => {
     workerId: "runner-01", jobId: "job-123", ttlSeconds: 3600,
   }), null);
   assert.equal(validateLeaseCreateBody({
+    workerId: "ab", jobId: "job-123", ttlSeconds: 300,
+  }), "invalid_worker_id");
+  assert.equal(validateLeaseCreateBody({
     workerId: "runner-01", jobId: "job-123", ttlSeconds: 29,
   }), "invalid_ttl");
   assert.equal(validateLeaseCreateBody({

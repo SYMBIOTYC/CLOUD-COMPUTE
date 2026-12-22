@@ -294,5 +294,74 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         self.assertEqual(state, "revoked")
         self.assertEqual(events, 0)
 
+
+    def create_heartbeat_credential(self):
+        self.db.execute(
+            "INSERT INTO compute_worker_credentials"
+            "(credential_id,worker_id,token_hash,scopes_json,created_at,expires_at) "
+            "VALUES (?,?,?,?,?,?)",
+            ("heartbeat-credential", "worker-test-01", "d" * 64,
+             '{"heartbeat":true}', "2026-12-03T00:00:00Z", "2030-01-01T00:00:00Z"),
+        )
+
+    def apply_guarded_heartbeat(self, timestamp):
+        results = []
+        results.append(self.db.execute(
+            "UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,"
+            "last_heartbeat_at=?,updated_at=? WHERE worker_id=? AND revoked_at IS NULL "
+            "AND state<>'revoked' AND EXISTS (SELECT 1 FROM compute_worker_credentials "
+            "WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>?)",
+            (timestamp, timestamp, "worker-test-01", "heartbeat-credential",
+             "worker-test-01", timestamp),
+        ).rowcount)
+        results.append(self.db.execute(
+            "UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? "
+            "AND worker_id=? AND revoked_at IS NULL AND expires_at>? "
+            "AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? "
+            "AND revoked_at IS NULL AND state<>'revoked')",
+            (timestamp, "heartbeat-credential", "worker-test-01", timestamp, "worker-test-01"),
+        ).rowcount)
+        self.db.execute(
+            "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) "
+            "SELECT ?,?,?,?,? WHERE changes()>0",
+            ("heartbeat-event", "worker-test-01", "heartbeat", "{}", timestamp),
+        )
+        return results
+
+    def test_revoked_worker_rejects_heartbeat_without_audit_event(self):
+        self.create_worker(state="ready")
+        self.create_heartbeat_credential()
+        with self.db:
+            self.db.execute(
+                "UPDATE compute_workers SET state='revoked',revoked_at=? WHERE worker_id=?",
+                ("2026-12-03T00:10:00Z", "worker-test-01"),
+            )
+            self.db.execute(
+                "UPDATE compute_worker_credentials SET revoked_at=? WHERE worker_id=?",
+                ("2026-12-03T00:10:00Z", "worker-test-01"),
+            )
+            changes = self.apply_guarded_heartbeat("2026-12-03T00:11:00Z")
+        self.assertEqual(changes, [0, 0])
+        self.assertIsNone(self.db.execute(
+            "SELECT last_heartbeat_at FROM compute_workers WHERE worker_id='worker-test-01'"
+        ).fetchone()[0])
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='heartbeat'"
+        ).fetchone()[0], 0)
+
+    def test_active_worker_records_guarded_heartbeat_and_audit_event(self):
+        self.create_worker(state="registered")
+        self.create_heartbeat_credential()
+        with self.db:
+            changes = self.apply_guarded_heartbeat("2026-12-03T00:12:00Z")
+        self.assertEqual(changes, [1, 1])
+        self.assertEqual(self.db.execute(
+            "SELECT state,last_heartbeat_at FROM compute_workers WHERE worker_id='worker-test-01'"
+        ).fetchone(), ("ready", "2026-12-03T00:12:00Z"))
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='heartbeat'"
+        ).fetchone()[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

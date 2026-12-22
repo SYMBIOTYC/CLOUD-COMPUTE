@@ -46,6 +46,10 @@ jobs:
         shell: bash
         run: node --test tests/github_oidc.test.mjs
 
+      - name: Run Worker Registry API contract tests
+        shell: bash
+        run: node --test tests/worker_registry_api.test.mjs
+
       - name: Write execution receipt
         shell: bash
         env:

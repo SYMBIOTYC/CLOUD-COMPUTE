@@ -71,3 +71,39 @@ test("measures registration payload limits in UTF-8 bytes, not UTF-16 code units
   assert.equal(isRegistrationPayloadTooLarge("я".repeat(8193)), true);
   assert.equal(isRegistrationPayloadTooLarge("я".repeat(8192)), false);
 });
+
+
+test("reads registration bodies with a streaming UTF-8 byte limit when Content-Length is absent", async () => {
+  const { readBoundedRegistrationBody } = await import("../services/control-plane/worker-registry-api.mjs");
+  const request = new Request("https://example.test/v1/registry/workers/register", {
+    method: "POST",
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("я".repeat(8193)));
+        controller.close();
+      },
+    }),
+    duplex: "half",
+  });
+  const result = await readBoundedRegistrationBody(request);
+  assert.equal(result.tooLarge, true);
+  assert.equal(result.body, null);
+});
+
+test("accepts a registration body exactly at the streaming UTF-8 byte limit", async () => {
+  const { readBoundedRegistrationBody } = await import("../services/control-plane/worker-registry-api.mjs");
+  const expected = "я".repeat(8192);
+  const request = new Request("https://example.test/v1/registry/workers/register", {
+    method: "POST",
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(expected));
+        controller.close();
+      },
+    }),
+    duplex: "half",
+  });
+  const result = await readBoundedRegistrationBody(request);
+  assert.equal(result.tooLarge, false);
+  assert.equal(result.body, expected);
+});

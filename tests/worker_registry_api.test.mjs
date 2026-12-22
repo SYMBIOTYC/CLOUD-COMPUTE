@@ -187,12 +187,12 @@ function lifecycleDb(worker, batchChanges = []) {
   };
 }
 
-async function withAdminRequest(path, worker) {
+async function withAdminRequest(path, worker, batchChanges = []) {
   const auth = await makeAdminAuth();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json(auth.jwks);
   try {
-    const db = lifecycleDb(worker);
+    const db = lifecycleDb(worker, batchChanges);
     const response = await handleWorkerRegistryRequest(
       new Request("https://control.example" + path, { method: "POST", headers: { authorization: auth.authorization } }),
       { ...adminConfig, STATE_DB: db },

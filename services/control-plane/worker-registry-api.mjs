@@ -8,6 +8,14 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 
+export function hasWorkerScope(scopesJson, requiredScope) {
+  if (typeof requiredScope !== "string" || !requiredScope.trim()) return false;
+  try {
+    const scopes = JSON.parse(scopesJson);
+    return Boolean(scopes && typeof scopes === "object" && !Array.isArray(scopes) && scopes[requiredScope] === true);
+  } catch { return false; }
+}
+
 export function isRegistrationPayloadTooLarge(rawBody) {
   return new TextEncoder().encode(rawBody).byteLength > 16384;
 }
@@ -80,9 +88,9 @@ async function workerCredential(request, env) {
   if (!token) return null;
   const tokenHash = await hashWorkerToken(token);
   const row = await env.STATE_DB.prepare(
-    "SELECT c.credential_id,c.token_hash,c.worker_id,w.state,w.revoked_at FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.token_hash=? AND c.revoked_at IS NULL AND c.expires_at > ? LIMIT 1"
+    "SELECT c.credential_id,c.token_hash,c.worker_id,c.scopes_json,w.state,w.revoked_at FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.token_hash=? AND c.revoked_at IS NULL AND c.expires_at > ? LIMIT 1"
   ).bind(tokenHash, nowIso()).first();
-  if (!row || row.token_hash !== tokenHash) return null;
+  if (!row || row.token_hash !== tokenHash || !hasWorkerScope(row.scopes_json, "heartbeat")) return null;
   return row;
 }
 

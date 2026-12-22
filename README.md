@@ -40,11 +40,11 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 
 ## Worker Registry implementation
 
-The additive D1 schema is implemented in [migrations](migrations/) and deployed to the existing Cloudflare D1 control-state database. The source-controlled Control Plane now includes GitHub Actions OIDC-protected registration and inventory routes plus worker-token-authenticated heartbeat. Production Worker deployment and public endpoint activation remain separate acceptance gates.
+The additive D1 schema is implemented in [migrations](migrations/) and deployed to the existing Cloudflare D1 control-state database. The source-controlled Control Plane includes GitHub Actions OIDC-protected registration, inventory, drain and revoke routes, plus worker-token-authenticated heartbeat. Production Worker deployment and public endpoint activation remain separate acceptance gates.
 
 See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 
 ## Worker credentials
 
-[Migration 0002](migrations/0002_worker_credentials.sql) adds per-worker credential storage with SHA-256 hashes only, scoped JSON and one active credential per worker. Issuance and authentication endpoints are not implemented yet; no raw worker tokens have been created.
+[Migration 0002](migrations/0002_worker_credentials.sql) adds per-worker credential storage with SHA-256 hashes only, scoped JSON and one active credential per worker. OIDC-protected registration issues a 256-bit `swk_` credential once; only its SHA-256 hash is persisted, and the credential expires after 30 days. Worker-token-authenticated heartbeat updates the registry. OIDC-protected `drain` preserves heartbeat access, while `revoke` disables the worker and revokes all active credentials. No production worker credential has been issued, and the active Cloudflare Worker has not yet been updated to this source.
 

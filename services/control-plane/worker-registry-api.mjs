@@ -151,6 +151,63 @@ export async function handleWorkerRegistryRequest(request, env) {
     return json({ ok: true, workerId: credential.worker_id, heartbeatAt: timestamp });
   }
 
+  const rotationMatch = new RegExp("^/v1/registry/workers/([^/]+)/credentials/rotate$").exec(url.pathname);
+  if (rotationMatch && request.method === "POST") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    let workerId;
+    try { workerId = decodeURIComponent(rotationMatch[1]); } catch {
+      return json({ ok: false, error: "invalid_worker_id" }, 400);
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(workerId)) {
+      return json({ ok: false, error: "invalid_worker_id" }, 400);
+    }
+    let body;
+    try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_body" }, 400); }
+    if (!body || typeof body !== "object" || Array.isArray(body)
+        || typeof body.expectedCredentialId !== "string"
+        || !/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(body.expectedCredentialId)) {
+      return json({ ok: false, error: "invalid_expected_credential_id" }, 400);
+    }
+
+    const active = await env.STATE_DB.prepare(
+      "SELECT c.credential_id,c.scopes_json,w.state,w.revoked_at FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.worker_id=? AND c.revoked_at IS NULL AND c.expires_at>? LIMIT 1"
+    ).bind(workerId, nowIso()).first();
+    if (!active) {
+      const worker = await env.STATE_DB.prepare(
+        "SELECT worker_id,state,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+      ).bind(workerId).first();
+      return worker
+        ? json({ ok: false, error: worker.state === "revoked" || worker.revoked_at ? "worker_revoked" : "active_credential_not_found" }, 409)
+        : json({ ok: false, error: "worker_not_found" }, 404);
+    }
+    if (active.state === "revoked" || active.revoked_at) {
+      return json({ ok: false, error: "worker_revoked" }, 409);
+    }
+    if (active.credential_id !== body.expectedCredentialId) {
+      return json({ ok: false, error: "credential_rotation_conflict" }, 409);
+    }
+
+    const credential = await generateWorkerCredential();
+    const timestamp = nowIso();
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const nextCredentialId = id();
+    const results = await env.STATE_DB.batch([
+      env.STATE_DB.prepare(
+        "UPDATE compute_worker_credentials SET revoked_at=?,rotated_at=? WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL)"
+      ).bind(timestamp, timestamp, body.expectedCredentialId, workerId, timestamp, workerId),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_credentials(credential_id,worker_id,token_hash,scopes_json,created_at,expires_at) SELECT ?,?,?,?,?,? WHERE changes()>0 AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL)"
+      ).bind(nextCredentialId, workerId, credential.tokenHash, active.scopes_json, timestamp, expiresAt, workerId),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+      ).bind(id(), workerId, "worker_credential_rotated", JSON.stringify({ source: "github_actions_oidc", previousCredentialId: body.expectedCredentialId, credentialId: nextCredentialId }), timestamp),
+    ]);
+    if (results?.[0]?.meta?.changes !== 1 || results?.[1]?.meta?.changes !== 1) {
+      return json({ ok: false, error: "credential_rotation_conflict" }, 409);
+    }
+    return json({ ok: true, workerId, credential: credential.token, credentialExpiresAt: expiresAt });
+  }
+
   const lifecycleMatch = new RegExp("^/v1/registry/workers/([^/]+)/(drain|revoke)$").exec(url.pathname);
   if (lifecycleMatch && request.method === "POST") {
     if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);

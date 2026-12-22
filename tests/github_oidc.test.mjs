@@ -77,6 +77,18 @@ test("rejects expired tokens", async () => {
   assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
 });
 
+test("rejects malformed not-before NumericDate claims", async () => {
+  const signed = await signedToken({ nbf: "not-a-timestamp" });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+});
+
+test("rejects string-valued issued-at and expiry claims", async () => {
+  const signed = await signedToken({ iat: "1796279990" });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+  const other = await signedToken({ exp: "1796280300" });
+  assert.equal(await verifyGitHubActionsOidc(other.token, { ...EXPECTED, jwks: other.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
+});
+
 test("rejects a modified signature", async () => {
   const signed = await signedToken();
   const parts = signed.token.split(".");

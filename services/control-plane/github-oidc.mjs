@@ -60,9 +60,9 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
     if (header.alg !== "RS256" || typeof header.kid !== "string") return false;
 
     const expectedSubject = `repo:${repository}:ref:${ref}`;
-    const issuedAt = Number(claims.iat);
-    const expiresAt = Number(claims.exp);
-    const notBefore = Number(claims.nbf || 0);
+    const issuedAt = claims.iat;
+    const expiresAt = claims.exp;
+    const notBefore = claims.nbf === undefined ? 0 : claims.nbf;
     if (claims.iss !== GITHUB_ISSUER
         || !audienceMatches(claims.aud, audience)
         || claims.sub !== expectedSubject
@@ -70,8 +70,13 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
         || claims.ref !== ref
         || claims.workflow_ref !== workflowRef
         || !["push", "workflow_dispatch"].includes(claims.event_name)
+        || typeof issuedAt !== "number"
         || !Number.isFinite(issuedAt)
+        || typeof expiresAt !== "number"
         || !Number.isFinite(expiresAt)
+        || typeof notBefore !== "number"
+        || !Number.isFinite(notBefore)
+        || expiresAt <= issuedAt
         || expiresAt <= nowSeconds
         || issuedAt > nowSeconds + 60
         || nowSeconds - issuedAt > MAX_TOKEN_AGE_SECONDS

@@ -1,0 +1,95 @@
+import { generateWorkerCredential, hashWorkerToken, parseBearerToken, verifyWorkerToken } from "../worker-registry/auth.mjs";
+import { verifyGitHubActionsOidc } from "./github-oidc.mjs";
+
+const json = (data, status = 200) => new Response(JSON.stringify(data), {
+  status,
+  headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" },
+});
+const nowIso = () => new Date().toISOString();
+const id = () => crypto.randomUUID();
+
+export function validateWorkerRegistration(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "invalid_body";
+  const strings = ["workerId", "displayName", "runtime", "osArch", "softwareVersion"];
+  for (const key of strings) {
+    if (typeof body[key] !== "string" || !body[key].trim() || body[key].length > (key === "displayName" ? 160 : 128)) return "invalid_" + key;
+  }
+  if (!Number.isInteger(body.maxConcurrency) || body.maxConcurrency < 1 || body.maxConcurrency > 256) return "invalid_maxConcurrency";
+  if (body.capabilities !== undefined && (!Array.isArray(body.capabilities) || body.capabilities.length > 128
+      || body.capabilities.some(value => typeof value !== "string" || !value.trim() || value.length > 128))) return "invalid_capabilities";
+  if (body.labels !== undefined && (!body.labels || typeof body.labels !== "object" || Array.isArray(body.labels))) return "invalid_labels";
+  return null;
+}
+
+async function adminAuthorized(request, env) {
+  const header = request.headers.get("authorization") || "";
+  const token = /^Bearer\s+(\S+)$/i.exec(header)?.[1];
+  if (!token) return false;
+  return verifyGitHubActionsOidc(token, {
+    audience: env.GITHUB_OIDC_AUDIENCE,
+    repository: env.GITHUB_OIDC_REPOSITORY,
+    ref: env.GITHUB_OIDC_REF,
+    workflowRef: env.GITHUB_OIDC_WORKFLOW_REF,
+  });
+}
+
+async function workerCredential(request, env) {
+  const token = parseBearerToken(request.headers.get("authorization"));
+  if (!token) return null;
+  const row = await env.STATE_DB.prepare(
+    "SELECT c.credential_id,c.token_hash,c.worker_id,w.state,w.revoked_at FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.revoked_at IS NULL AND c.expires_at > ? LIMIT 1"
+  ).bind(nowIso()).first();
+  if (!row || !await verifyWorkerToken(token, row.token_hash)) return null;
+  return row;
+}
+
+export async function handleWorkerRegistryRequest(request, env) {
+  const url = new URL(request.url);
+  if (url.pathname === "/v1/registry/workers/register" && request.method === "POST") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    let body;
+    try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+    const validationError = validateWorkerRegistration(body);
+    if (validationError) return json({ ok: false, error: validationError }, 400);
+    const workerId = body.workerId.trim();
+    const existing = await env.STATE_DB.prepare("SELECT worker_id FROM compute_workers WHERE worker_id=? LIMIT 1").bind(workerId).first();
+    if (existing) return json({ ok: false, error: "worker_already_exists" }, 409);
+
+    const credential = await generateWorkerCredential();
+    const timestamp = nowIso();
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const statements = [
+      env.STATE_DB.prepare("INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,max_concurrency,state,labels_json,created_at,updated_at) VALUES(?,?,?,?,?,?,'registered',?,?,?)")
+        .bind(workerId, body.displayName.trim(), body.runtime.trim(), body.osArch.trim(), body.softwareVersion.trim(), body.maxConcurrency, JSON.stringify(body.labels || {}), timestamp, timestamp),
+      ...(body.capabilities || []).map(capability => env.STATE_DB.prepare("INSERT INTO compute_worker_capabilities(worker_id,capability,created_at) VALUES(?,?,?)").bind(workerId, capability.trim(), timestamp)),
+      env.STATE_DB.prepare("INSERT INTO compute_worker_credentials(credential_id,worker_id,token_hash,scopes_json,created_at,expires_at) VALUES(?,?,?,?,?,?)")
+        .bind(id(), workerId, credential.tokenHash, JSON.stringify({ heartbeat: true }), timestamp, expiresAt),
+      env.STATE_DB.prepare("INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) VALUES(?,?,?,?,?)")
+        .bind(id(), workerId, "worker_registered", JSON.stringify({ source: "github_actions_oidc" }), timestamp),
+    ];
+    await env.STATE_DB.batch(statements);
+    return json({ ok: true, workerId, credential: credential.token, credentialExpiresAt: expiresAt, state: "registered" }, 201);
+  }
+
+  if (url.pathname === "/v1/registry/heartbeat" && request.method === "POST") {
+    const credential = await workerCredential(request, env);
+    if (!credential || credential.state === "revoked" || credential.revoked_at) return json({ ok: false, error: "unauthorized" }, 401);
+    const timestamp = nowIso();
+    await env.STATE_DB.batch([
+      env.STATE_DB.prepare("UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=? WHERE worker_id=? AND revoked_at IS NULL").bind(timestamp, timestamp, credential.worker_id),
+      env.STATE_DB.prepare("UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND revoked_at IS NULL").bind(timestamp, credential.credential_id),
+      env.STATE_DB.prepare("INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) VALUES(?,?,?,?,?)").bind(id(), credential.worker_id, "heartbeat", "{}", timestamp),
+    ]);
+    return json({ ok: true, workerId: credential.worker_id, heartbeatAt: timestamp });
+  }
+
+  if (url.pathname === "/v1/registry/workers" && request.method === "GET") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    const result = await env.STATE_DB.prepare(
+      "SELECT worker_id,display_name,runtime,os_arch,software_version,max_concurrency,state,last_heartbeat_at,created_at,updated_at FROM compute_workers ORDER BY created_at DESC"
+    ).all();
+    return json({ ok: true, workers: result.results || [] });
+  }
+
+  return null;
+}

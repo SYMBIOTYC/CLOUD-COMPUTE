@@ -90,7 +90,7 @@ test("rejects string-valued issued-at and expiry claims", async () => {
 });
 
 test("rejects a not-before claim that is at or after expiry", async () => {
-  const signed = await signedToken({ nbf: 1796280301, exp: 1796280300 });
+  const signed = await signedToken({ nbf: 1796280030, exp: 1796280020 });
   assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
 });
 

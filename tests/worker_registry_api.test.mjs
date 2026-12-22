@@ -376,8 +376,9 @@ test("requires GitHub OIDC authorization for every lease route", async () => {
 });
 
 
-function leaseLifecycleDb({ worker = null, lease = null, changes = [] } = {}) {
+function leaseLifecycleDb({ worker = null, lease = null, afterBatchLease = null, changes = [] } = {}) {
   const calls = [];
+  let leaseReads = 0;
   return {
     calls,
     prepare(sql) {
@@ -386,7 +387,11 @@ function leaseLifecycleDb({ worker = null, lease = null, changes = [] } = {}) {
         bind(...args) { this.args = args; return this; },
         async first() {
           if (sql.includes("FROM compute_workers") && sql.includes("WHERE worker_id=?")) return worker;
-          if (sql.includes("FROM compute_worker_leases") && sql.includes("WHERE lease_id=?")) return lease;
+          if (sql.includes("FROM compute_worker_leases") && sql.includes("WHERE lease_id=?")) {
+            const result = leaseReads === 0 ? lease : (afterBatchLease ?? lease);
+            leaseReads += 1;
+            return result;
+          }
           return null;
         },
       };
@@ -480,4 +485,73 @@ test("reconciles active leases when an already-revoked worker is retried", async
   assert.deepEqual(await response.json(), { ok: true, workerId: "runner-01", state: "revoked" });
   assert.match(db.calls[5].sql, /UPDATE compute_worker_leases SET status='revoked'/);
   assert.match(db.calls[6].sql, /revoked_transition_id/);
+});
+
+
+test("renews only the matching active generation and appends one audit event", async () => {
+  const lease = {
+    lease_id: "lease-renew-01", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 3, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const renewed = { ...lease, renewed_at: "2026-12-22T06:10:00.000Z" };
+  const db = leaseLifecycleDb({ lease, afterBatchLease: renewed, changes: [1, 1] });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-renew-01/renew", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ generation: 3, ttlSeconds: 600 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).lease.generation, 3);
+  assert.match(db.calls[0].sql, /generation=\? AND status='active'/);
+  assert.match(db.calls[0].sql, /EXISTS\(SELECT 1 FROM compute_workers/);
+  assert.match(db.calls[1].sql, /lease_renewed/);
+});
+
+test("rejects a stale lease generation before attempting renewal", async () => {
+  const lease = {
+    lease_id: "lease-renew-02", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 4, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const db = leaseLifecycleDb({ lease });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-renew-02/renew", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ generation: 3, ttlSeconds: 300 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "lease_generation_conflict" });
+  assert.equal(db.calls.length, 0);
+});
+
+test("releases an active lease with one guarded transition and one event", async () => {
+  const lease = {
+    lease_id: "lease-release-02", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 5, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const released = { ...lease, status: "released", released_at: "2026-12-22T06:10:00.000Z" };
+  const db = leaseLifecycleDb({ lease, afterBatchLease: released, changes: [1, 1] });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-release-02/release", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ generation: 5 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).lease.status, "released");
+  assert.match(db.calls[0].sql, /status='released'/);
+  assert.match(db.calls[1].sql, /lease_released/);
 });

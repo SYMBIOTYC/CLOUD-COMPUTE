@@ -235,6 +235,8 @@ test("requires GitHub OIDC authorization for lifecycle mutations", async () => {
 
 
 test("rejects a heartbeat when worker revocation wins the race after credential lookup", async () => {
+  const { hashWorkerToken } = await import("../services/worker-registry/auth.mjs");
+  const tokenHash = await hashWorkerToken("swk_test-token");
   const calls = [];
   const db = {
     prepare(sql) {
@@ -246,7 +248,7 @@ test("rejects a heartbeat when worker revocation wins the race after credential 
           if (sql.includes("FROM compute_worker_credentials")) {
             return {
               credential_id: "credential-01",
-              token_hash: "expected-hash",
+              token_hash: tokenHash,
               worker_id: "runner-01",
               state: "ready",
               revoked_at: null,

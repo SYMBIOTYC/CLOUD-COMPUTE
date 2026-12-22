@@ -134,7 +134,7 @@ export async function handleWorkerRegistryRequest(request, env) {
     return json({ ok: true, workerId: credential.worker_id, heartbeatAt: timestamp });
   }
 
-  const lifecycleMatch = /^\\/v1\\/registry\\/workers\\/([^/]+)\\/(drain|revoke)$/.exec(url.pathname);
+  const lifecycleMatch = new RegExp("^/v1/registry/workers/([^/]+)/(drain|revoke)$").exec(url.pathname);
   if (lifecycleMatch && request.method === "POST") {
     if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     let workerId;

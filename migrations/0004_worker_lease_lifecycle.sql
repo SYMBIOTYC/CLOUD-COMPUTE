@@ -1,14 +1,13 @@
--- Additive lease lifecycle metadata. The partial unique index intentionally fails
--- if legacy data contains duplicate active jobs; resolve that data explicitly
--- before applying this migration. Never rewrite or delete rows automatically.
+-- Fail fast on legacy duplicate active jobs before altering the schema.
+-- Resolve conflicting rows explicitly; never rewrite or delete them automatically.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_compute_worker_leases_one_active_job
+    ON compute_worker_leases(job_id)
+    WHERE status = 'active';
+
 ALTER TABLE compute_worker_leases ADD COLUMN expired_at TEXT;
 ALTER TABLE compute_worker_leases ADD COLUMN revoked_at TEXT;
 ALTER TABLE compute_worker_leases ADD COLUMN expired_transition_id TEXT;
 ALTER TABLE compute_worker_leases ADD COLUMN revoked_transition_id TEXT;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_compute_worker_leases_one_active_job
-    ON compute_worker_leases(job_id)
-    WHERE status = 'active';
 
 CREATE INDEX IF NOT EXISTS idx_compute_worker_leases_expired_transition
     ON compute_worker_leases(expired_transition_id)

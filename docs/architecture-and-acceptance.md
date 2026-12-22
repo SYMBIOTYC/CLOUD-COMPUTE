@@ -89,3 +89,17 @@ This is source-and-CI evidence only. No production D1 data was changed, no worke
 
 
 PR #15 adds three SQLite transaction-level regression tests using the same migrations and lifecycle SQL statements: drain preserves active credentials and emits only one event, revoke updates the worker and active credentials with an audit event, and a stale drain cannot overwrite a revoked worker or emit a false event. Both CI workflows passed on PR head `3657d90a0672897fef8db3fc60fd46a41c051bd7`; post-merge CI passed on `5889327a97e25fe26fa805496f4ac46d1713492d`. These tests validate SQLite statement semantics, not a live Cloudflare D1 endpoint.
+
+
+## Worker Lease Lifecycle — source implementation status (2026-12-22)
+
+The lease lifecycle contract was merged in PR #21 (commit d154f2dc769035b1e14fa8f3833e2a0c6fe90413). The source implementation and additive migration 0004 were merged in PR #25 (commit 7730fc0010c5edb5c2ee00f3a8f9d95b4464912e).
+
+The source now contains OIDC-admin-protected lease create, renew, release and read routes. Create enforces worker readiness, concurrency and one active lease per job; renew/release require the matching generation; worker revoke expires overdue leases and revokes remaining active leases in the same D1 batch. Expiry/revocation audit events are correlated with per-operation UUID transition markers.
+
+Verification:
+- Linux CI and Bootstrap CI passed on the implementation PR.
+- Migration tests verify additive columns, preservation of existing lease rows, and fail-fast rejection of duplicate active job IDs before schema alteration.
+- PR #26 adds SQLite execution of the exact SQL strings embedded in the API source. It verifies create capacity/uniqueness guards, generation increment, renew/release updates, and worker-revoke expiry/revocation audit transitions. Both CI workflows passed.
+
+**Deployment boundary:** migration 0004 is source-controlled but has not been applied to the production D1 database. The deployed Cloudflare Worker remains unchanged. Production migration, Worker deployment, ingress activation, and live HTTP integration remain separate acceptance gates; do not mark F2 complete based on source/CI evidence alone.

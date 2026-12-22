@@ -445,31 +445,29 @@ export async function handleWorkerRegistryRequest(request, env) {
       return json({ ok: true, workerId, state: "draining" });
     }
 
-    if (worker.state === "revoked" && worker.revoked_at) {
-      return json({ ok: true, workerId, state: "revoked" });
-    }
     const timestamp = nowIso();
+    const workerRevokedAt = worker.revoked_at || timestamp;
     const expiredTransitionId = id();
     const revokedTransitionId = id();
     const results = await env.STATE_DB.batch([
       env.STATE_DB.prepare(
         "UPDATE compute_workers SET state='revoked',revoked_at=?,updated_at=? WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL"
-      ).bind(timestamp, timestamp, workerId),
+      ).bind(workerRevokedAt, timestamp, workerId),
       env.STATE_DB.prepare(
         "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
       ).bind(id(), workerId, "worker_revoked", JSON.stringify({ source: "github_actions_oidc", previousState: worker.state }), timestamp),
       env.STATE_DB.prepare(
         "UPDATE compute_worker_credentials SET revoked_at=? WHERE worker_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state='revoked' AND revoked_at=?)"
-      ).bind(timestamp, workerId, workerId, timestamp),
+      ).bind(workerRevokedAt, workerId, workerId, workerRevokedAt),
       env.STATE_DB.prepare(
         "UPDATE compute_worker_leases SET status='expired',expired_at=?,expired_transition_id=? WHERE worker_id=? AND status='active' AND expires_at<=? AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state='revoked' AND revoked_at=?)"
-      ).bind(timestamp, expiredTransitionId, workerId, timestamp, workerId, timestamp),
+      ).bind(timestamp, expiredTransitionId, workerId, timestamp, workerId, workerRevokedAt),
       env.STATE_DB.prepare(
         "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT lower(hex(randomblob(16))),worker_id,'lease_expired',json_object('leaseId',lease_id,'generation',generation,'transitionId',?),? FROM compute_worker_leases WHERE expired_transition_id=?"
       ).bind(expiredTransitionId, timestamp, expiredTransitionId),
       env.STATE_DB.prepare(
         "UPDATE compute_worker_leases SET status='revoked',revoked_at=?,revoked_transition_id=? WHERE worker_id=? AND status='active' AND expires_at>? AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state='revoked' AND revoked_at=?)"
-      ).bind(timestamp, revokedTransitionId, workerId, timestamp, workerId, timestamp),
+      ).bind(timestamp, revokedTransitionId, workerId, timestamp, workerId, workerRevokedAt),
       env.STATE_DB.prepare(
         "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT lower(hex(randomblob(16))),worker_id,'lease_revoked',json_object('leaseId',lease_id,'generation',generation,'transitionId',?),? FROM compute_worker_leases WHERE revoked_transition_id=?"
       ).bind(revokedTransitionId, timestamp, revokedTransitionId),

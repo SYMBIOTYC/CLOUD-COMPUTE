@@ -1,4 +1,4 @@
-import { generateWorkerCredential, hashWorkerToken, parseBearerToken, verifyWorkerToken } from "../worker-registry/auth.mjs";
+import { generateWorkerCredential, hashWorkerToken, parseBearerToken } from "../worker-registry/auth.mjs";
 import { verifyGitHubActionsOidc } from "./github-oidc.mjs";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -36,10 +36,11 @@ async function adminAuthorized(request, env) {
 async function workerCredential(request, env) {
   const token = parseBearerToken(request.headers.get("authorization"));
   if (!token) return null;
+  const tokenHash = await hashWorkerToken(token);
   const row = await env.STATE_DB.prepare(
-    "SELECT c.credential_id,c.token_hash,c.worker_id,w.state,w.revoked_at FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.revoked_at IS NULL AND c.expires_at > ? LIMIT 1"
-  ).bind(nowIso()).first();
-  if (!row || !await verifyWorkerToken(token, row.token_hash)) return null;
+    "SELECT c.credential_id,c.token_hash,c.worker_id,w.state,w.revoked_at FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.token_hash=? AND c.revoked_at IS NULL AND c.expires_at > ? LIMIT 1"
+  ).bind(tokenHash, nowIso()).first();
+  if (!row || row.token_hash !== tokenHash) return null;
   return row;
 }
 

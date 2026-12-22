@@ -162,7 +162,7 @@ async function makeAdminAuth() {
   return cachedAdminAuth;
 }
 
-function lifecycleDb(worker) {
+function lifecycleDb(worker, batchChanges = []) {
   const calls = [];
   return {
     calls,
@@ -180,17 +180,19 @@ function lifecycleDb(worker) {
     },
     async batch(statements) {
       calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
-      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+      return statements.map((statement, index) => ({
+        success: true, meta: { changes: batchChanges[index] ?? 1 },
+      }));
     },
   };
 }
 
-async function withAdminRequest(path, worker) {
+async function withAdminRequest(path, worker, batchChanges = []) {
   const auth = await makeAdminAuth();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json(auth.jwks);
   try {
-    const db = lifecycleDb(worker);
+    const db = lifecycleDb(worker, batchChanges);
     const response = await handleWorkerRegistryRequest(
       new Request("https://control.example" + path, { method: "POST", headers: { authorization: auth.authorization } }),
       { ...adminConfig, STATE_DB: db },
@@ -220,11 +222,16 @@ test("revokes a worker, all active credentials, and appends an audit event", asy
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, workerId: "runner-01", state: "revoked" });
-  assert.equal(db.calls.length, 3);
+  assert.equal(db.calls.length, 7);
   assert.match(db.calls[0].sql, /UPDATE compute_workers SET state='revoked'/);
   assert.match(db.calls[1].sql, /INSERT INTO compute_worker_events/);
   assert.ok(db.calls[1].sql.includes("WHERE changes()>0"));
   assert.match(db.calls[2].sql, /UPDATE compute_worker_credentials SET revoked_at/);
+  assert.match(db.calls[3].sql, /UPDATE compute_worker_leases SET status='expired'/);
+  assert.match(db.calls[4].sql, /expired_transition_id/);
+  assert.match(db.calls[5].sql, /UPDATE compute_worker_leases SET status='revoked'/);
+  assert.match(db.calls[6].sql, /revoked_transition_id/);
+  assert.notEqual(db.calls[3].args[1], db.calls[5].args[1]);
 });
 
 test("rejects lifecycle mutations when the worker does not exist", async () => {
@@ -302,4 +309,249 @@ test("records a heartbeat only after guarded worker and credential updates succe
   assert.equal(db.calls.length, 3);
   assert.match(db.calls[2].sql, /INSERT INTO compute_worker_events/);
   assert.match(db.calls[2].sql, /WHERE changes\(\)>0/);
+});
+
+
+import {
+  validateLeaseCreateBody,
+  validateLeaseRenewBody,
+  validateLeaseReleaseBody,
+} from "../services/control-plane/worker-registry-api.mjs";
+
+test("accepts bounded lease create requests and rejects unknown fields", () => {
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 300,
+  }), null);
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 300, generation: 1,
+  }), "invalid_body");
+});
+
+test("validates lease create identity and TTL boundaries", () => {
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 30,
+  }), null);
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 3600,
+  }), null);
+  assert.equal(validateLeaseCreateBody({
+    workerId: "ab", jobId: "job-123", ttlSeconds: 300,
+  }), "invalid_worker_id");
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 29,
+  }), "invalid_ttl");
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 3601,
+  }), "invalid_ttl");
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: " job-123", ttlSeconds: 300,
+  }), "invalid_job_id");
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job\n123", ttlSeconds: 300,
+  }), "invalid_job_id");
+});
+
+test("validates renew and release generation contracts", () => {
+  assert.equal(validateLeaseRenewBody({ generation: 1, ttlSeconds: 30 }), null);
+  assert.equal(validateLeaseRenewBody({ generation: 0, ttlSeconds: 30 }), "invalid_generation");
+  assert.equal(validateLeaseRenewBody({ generation: 1, ttlSeconds: 3601 }), "invalid_ttl");
+  assert.equal(validateLeaseReleaseBody({ generation: 1 }), null);
+  assert.equal(validateLeaseReleaseBody({ generation: 1, extra: true }), "invalid_body");
+  assert.equal(validateLeaseReleaseBody({ generation: 1.5 }), "invalid_generation");
+});
+
+test("requires GitHub OIDC authorization for every lease route", async () => {
+  for (const [path, method] of [
+    ["/v1/registry/leases", "POST"],
+    ["/v1/registry/leases/lease-01/renew", "POST"],
+    ["/v1/registry/leases/lease-01/release", "POST"],
+    ["/v1/registry/leases/lease-01", "GET"],
+  ]) {
+    const response = await handleWorkerRegistryRequest(
+      new Request("https://control.example" + path, { method }),
+      { ...adminConfig, STATE_DB: lifecycleDb(null) },
+    );
+    assert.equal(response.status, 401, path);
+  }
+});
+
+
+function leaseLifecycleDb({ worker = null, lease = null, afterBatchLease = null, changes = [] } = {}) {
+  const calls = [];
+  let leaseReads = 0;
+  return {
+    calls,
+    prepare(sql) {
+      const statement = {
+        sql, args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          if (sql.includes("FROM compute_workers") && sql.includes("WHERE worker_id=?")) return worker;
+          if (sql.includes("FROM compute_worker_leases") && sql.includes("WHERE lease_id=?")) {
+            const result = leaseReads === 0 ? lease : (afterBatchLease ?? lease);
+            leaseReads += 1;
+            return result;
+          }
+          return null;
+        },
+      };
+      return statement;
+    },
+    async batch(statements) {
+      calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
+      return statements.map((statement, index) => ({
+        success: true, meta: { changes: changes[index] ?? 1 },
+      }));
+    },
+  };
+}
+
+async function withAdminDbRequest(request, db) {
+  const auth = await makeAdminAuth();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(auth.jwks);
+  try {
+    const headers = new Headers(request.headers);
+    headers.set("authorization", auth.authorization);
+    const authorizedRequest = new Request(request, { headers });
+    const response = await handleWorkerRegistryRequest(authorizedRequest, { ...adminConfig, STATE_DB: db });
+    return response;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test("creates a lease only through guarded worker capacity and job uniqueness checks", async () => {
+  const lease = {
+    lease_id: "lease-created-01", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 1, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const db = leaseLifecycleDb({
+    worker: { worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null },
+    lease,
+    changes: [0, 0, 1, 1],
+  });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases", {
+      method: "POST",
+      headers: { authorization: "Bearer placeholder", "content-type": "application/json" },
+      body: JSON.stringify({ workerId: "runner-01", jobId: "job-123", ttlSeconds: 300 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).lease.leaseId, "lease-created-01");
+  assert.equal(db.calls.length, 4);
+  assert.match(db.calls[2].sql, /max_concurrency/);
+  assert.match(db.calls[2].sql, /NOT EXISTS/);
+  assert.match(db.calls[3].sql, /WHERE lease_id=\? AND changes\(\)>0/);
+});
+
+test("returns same-generation release as idempotent without another transition", async () => {
+  const lease = {
+    lease_id: "lease-released-01", worker_id: "runner-01", job_id: "job-123",
+    status: "released", generation: 2, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: "2026-12-22T06:01:00.000Z", expired_at: null, revoked_at: null,
+  };
+  const db = leaseLifecycleDb({ lease });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-released-01/release", {
+      method: "POST",
+      headers: { authorization: "Bearer placeholder", "content-type": "application/json" },
+      body: JSON.stringify({ generation: 2 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).lease.status, "released");
+  assert.equal(db.calls.length, 0);
+});
+
+
+test("reconciles active leases when an already-revoked worker is retried", async () => {
+  const worker = {
+    worker_id: "runner-01", state: "revoked",
+    revoked_at: "2026-12-22T06:00:00.000Z",
+  };
+  const { response, db } = await withAdminRequest(
+    "/v1/registry/workers/runner-01/revoke",
+    worker,
+    [0, 0, 0, 0, 0, 1, 1],
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, workerId: "runner-01", state: "revoked" });
+  assert.match(db.calls[5].sql, /UPDATE compute_worker_leases SET status='revoked'/);
+  assert.match(db.calls[6].sql, /revoked_transition_id/);
+});
+
+
+test("renews only the matching active generation and appends one audit event", async () => {
+  const lease = {
+    lease_id: "lease-renew-01", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 3, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const renewed = { ...lease, renewed_at: "2026-12-22T06:10:00.000Z" };
+  const db = leaseLifecycleDb({ lease, afterBatchLease: renewed, changes: [1, 1] });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-renew-01/renew", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ generation: 3, ttlSeconds: 600 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).lease.generation, 3);
+  assert.match(db.calls[0].sql, /generation=\? AND status='active'/);
+  assert.match(db.calls[0].sql, /EXISTS\(SELECT 1 FROM compute_workers/);
+  assert.equal(db.calls[1].args[2], "lease_renewed");
+});
+
+test("rejects a stale lease generation before attempting renewal", async () => {
+  const lease = {
+    lease_id: "lease-renew-02", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 4, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const db = leaseLifecycleDb({ lease });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-renew-02/renew", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ generation: 3, ttlSeconds: 300 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "lease_generation_conflict" });
+  assert.equal(db.calls.length, 0);
+});
+
+test("releases an active lease with one guarded transition and one event", async () => {
+  const lease = {
+    lease_id: "lease-release-02", worker_id: "runner-01", job_id: "job-123",
+    status: "active", generation: 5, issued_at: "2026-12-22T06:00:00.000Z",
+    renewed_at: null, expires_at: "2099-01-01T00:00:00.000Z",
+    released_at: null, expired_at: null, revoked_at: null,
+  };
+  const released = { ...lease, status: "released", released_at: "2026-12-22T06:10:00.000Z" };
+  const db = leaseLifecycleDb({ lease, afterBatchLease: released, changes: [1, 1] });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases/lease-release-02/release", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ generation: 5 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).lease.status, "released");
+  assert.match(db.calls[0].sql, /status='released'/);
+  assert.equal(db.calls[1].args[2], "lease_released");
 });

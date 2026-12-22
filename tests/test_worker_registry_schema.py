@@ -53,6 +53,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
             "0001_worker_registry",
             "0002_worker_credentials",
             "0003_worker_credential_expiry",
+            "0004_worker_lease_lifecycle",
         })
         columns = {row[1] for row in self.db.execute(
             "PRAGMA table_info(compute_worker_credentials)"
@@ -361,6 +362,133 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='heartbeat'"
         ).fetchone()[0], 1)
+
+
+
+    def test_lease_lifecycle_migration_adds_transition_markers_and_partial_unique_index(self):
+        columns = {row[1] for row in self.db.execute(
+            "PRAGMA table_info(compute_worker_leases)"
+        ).fetchall()}
+        self.assertTrue({
+            "expired_at", "revoked_at",
+            "expired_transition_id", "revoked_transition_id",
+        }.issubset(columns))
+        indexes = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' "
+            "AND name='idx_compute_worker_leases_one_active_job'"
+        ).fetchone()
+        self.assertIsNotNone(indexes)
+        self.assertIn("WHERE status = 'active'", indexes[0])
+
+    def test_lease_lifecycle_migration_preserves_existing_lease_rows(self):
+        db = sqlite3.connect(":memory:")
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            for migration_sql in self.sql[:-1]:
+                db.executescript(migration_sql)
+            db.execute(
+                "INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,"
+                "max_concurrency,state,labels_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?, ?,?,?)",
+                ("worker-preserve", "Preserve", "node", "linux-x64", "0.1", 2,
+                 "ready", "{}", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z"),
+            )
+            db.execute(
+                "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("lease-preserve", "worker-preserve", "job-preserve", "released", 3,
+                 "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"),
+            )
+            db.commit()
+            db.executescript(self.sql[-1])
+            row = db.execute(
+                "SELECT lease_id,worker_id,job_id,status,generation,issued_at,expires_at "
+                "FROM compute_worker_leases WHERE lease_id='lease-preserve'"
+            ).fetchone()
+            self.assertEqual(row, (
+                "lease-preserve", "worker-preserve", "job-preserve", "released", 3,
+                "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z",
+            ))
+            self.assertEqual(db.execute(
+                "SELECT version FROM compute_schema_migrations WHERE version='0004_worker_lease_lifecycle'"
+            ).fetchone(), ("0004_worker_lease_lifecycle",))
+        finally:
+            db.close()
+
+    def test_lease_lifecycle_migration_rejects_duplicate_active_jobs(self):
+        db = sqlite3.connect(":memory:")
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            for migration_sql in self.sql[:-1]:
+                db.executescript(migration_sql)
+            for worker_id in ("worker-dup-01", "worker-dup-02"):
+                db.execute(
+                    "INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,"
+                    "max_concurrency,state,labels_json,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?, ?,?,?)",
+                    (worker_id, "Duplicate", "node", "linux-x64", "0.1", 2,
+                     "ready", "{}", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z"),
+                )
+                db.execute(
+                    "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    ("lease-" + worker_id, worker_id, "job-duplicate", "active", 1,
+                     "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"),
+                )
+            db.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.executescript(self.sql[-1])
+            columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(compute_worker_leases)"
+            ).fetchall()}
+            self.assertNotIn("expired_at", columns)
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' "
+                "AND name='idx_compute_worker_leases_one_active_job'"
+            ).fetchone())
+        finally:
+            db.close()
+
+
+
+    def test_unique_transition_markers_prevent_same_timestamp_duplicate_expiry_events(self):
+        self.create_worker(state="ready")
+        timestamp = "2026-12-22T06:10:00.000Z"
+        for lease_id, job_id in (("lease-expire-a", "job-expire-a"), ("lease-expire-b", "job-expire-b")):
+            self.db.execute(
+                "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (lease_id, "worker-test-01", job_id, "active", 1,
+                 "2026-12-22T06:00:00.000Z", "2026-12-22T06:05:00.000Z"),
+            )
+
+        with self.db:
+            for lease_id, transition_id, event_id in (
+                ("lease-expire-a", "transition-a", "event-expire-a"),
+                ("lease-expire-b", "transition-b", "event-expire-b"),
+            ):
+                self.db.execute(
+                    "UPDATE compute_worker_leases SET status='expired',expired_at=?,expired_transition_id=? "
+                    "WHERE lease_id=? AND status='active' AND expires_at<=?",
+                    (timestamp, transition_id, lease_id, timestamp),
+                )
+                self.db.execute(
+                    "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) "
+                    "SELECT ?,worker_id,'lease_expired',json_object('leaseId',lease_id,'generation',generation,"
+                    "'transitionId',?),? FROM compute_worker_leases WHERE expired_transition_id=?",
+                    (event_id, transition_id, timestamp, transition_id),
+                )
+
+        events = self.db.execute(
+            "SELECT event_id,payload_json FROM compute_worker_events WHERE event_type='lease_expired' "
+            "ORDER BY event_id"
+        ).fetchall()
+        self.assertEqual(len(events), 2)
+        self.assertEqual({row[0] for row in events}, {"event-expire-a", "event-expire-b"})
+        self.assertEqual(
+            {self.db.execute("SELECT json_extract(?, '$.transitionId')", (row[1],)).fetchone()[0] for row in events},
+            {"transition-a", "transition-b"},
+        )
 
 
 if __name__ == "__main__":

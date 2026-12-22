@@ -49,3 +49,17 @@ test("aligns worker identity and runtime lengths with D1 constraints", () => {
 test("rejects duplicate capabilities before the D1 batch", () => {
   assert.equal(validateWorkerRegistration({ ...valid, capabilities: ["node", " node "] }), "invalid_capabilities");
 });
+
+test("restricts worker IDs to a safe bounded identifier alphabet", () => {
+  assert.equal(validateWorkerRegistration({ ...valid, workerId: "../runner" }), "invalid_workerId");
+  assert.equal(validateWorkerRegistration({ ...valid, workerId: "runner-01" }), null);
+});
+
+test("bounds labels to small scalar metadata", () => {
+  assert.equal(validateWorkerRegistration({ ...valid, labels: { region: "eu", ephemeral: true } }), null);
+  assert.equal(validateWorkerRegistration({ ...valid, labels: { nested: { region: "eu" } } }), "invalid_labels");
+  assert.equal(validateWorkerRegistration({ ...valid, labels: Object.fromEntries(
+    Array.from({ length: 33 }, (_, index) => ["key" + index, "value"])
+  ) }), "invalid_labels");
+  assert.equal(validateWorkerRegistration({ ...valid, labels: { region: "x".repeat(129) } }), "invalid_labels");
+});

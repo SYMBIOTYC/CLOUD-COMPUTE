@@ -107,3 +107,12 @@ test("accepts a registration body exactly at the streaming UTF-8 byte limit", as
   assert.equal(result.tooLarge, false);
   assert.equal(result.body, expected);
 });
+
+
+test("rejects heartbeat credentials belonging to a worker revoked at the worker level", async () => {
+  const { isWorkerCredentialActive } = await import("../services/control-plane/worker-registry-api.mjs");
+  assert.equal(isWorkerCredentialActive({ state: "ready", revoked_at: null }), true);
+  assert.equal(isWorkerCredentialActive({ state: "draining", revoked_at: null }), true);
+  assert.equal(isWorkerCredentialActive({ state: "revoked", revoked_at: null }), false);
+  assert.equal(isWorkerCredentialActive({ state: "ready", revoked_at: "2026-12-22T00:00:00.000Z" }), false);
+});

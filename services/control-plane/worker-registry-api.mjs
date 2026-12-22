@@ -13,13 +13,21 @@ export function validateWorkerRegistration(body) {
   const limits = { workerId: 128, displayName: 160, runtime: 80, osArch: 80, softwareVersion: 80 };
   for (const [key, maximum] of Object.entries(limits)) {
     if (typeof body[key] !== "string" || !body[key].trim()
-        || body[key].length > maximum || (key === "workerId" && body[key].trim().length < 3)) return "invalid_" + key;
+        || body[key].length > maximum || (key === "workerId" && (body[key].trim().length < 3 || !/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(body[key].trim())))) return "invalid_" + key;
   }
   if (!Number.isInteger(body.maxConcurrency) || body.maxConcurrency < 1 || body.maxConcurrency > 256) return "invalid_maxConcurrency";
   if (body.capabilities !== undefined && (!Array.isArray(body.capabilities) || body.capabilities.length > 128
       || body.capabilities.some(value => typeof value !== "string" || !value.trim() || value.length > 128)
       || new Set(body.capabilities.map(value => value.trim())).size !== body.capabilities.length)) return "invalid_capabilities";
-  if (body.labels !== undefined && (!body.labels || typeof body.labels !== "object" || Array.isArray(body.labels))) return "invalid_labels";
+  if (body.labels !== undefined) {
+    if (!body.labels || typeof body.labels !== "object" || Array.isArray(body.labels)) return "invalid_labels";
+    const entries = Object.entries(body.labels);
+    if (entries.length > 32 || entries.some(([key, value]) => !key.trim() || key.length > 64
+        || !["string", "number", "boolean"].includes(typeof value)
+        || (typeof value === "string" && value.length > 128)
+        || (typeof value === "number" && !Number.isFinite(value)))) return "invalid_labels";
+    if (JSON.stringify(body.labels).length > 4096) return "invalid_labels";
+  }
   return null;
 }
 
@@ -50,8 +58,13 @@ export async function handleWorkerRegistryRequest(request, env) {
   const url = new URL(request.url);
   if (url.pathname === "/v1/registry/workers/register" && request.method === "POST") {
     if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    const declaredLength = Number(request.headers.get("content-length") || 0);
+    if (declaredLength > 16384) return json({ ok: false, error: "payload_too_large" }, 413);
+    let rawBody;
+    try { rawBody = await request.text(); } catch { return json({ ok: false, error: "invalid_body" }, 400); }
+    if (rawBody.length > 16384) return json({ ok: false, error: "payload_too_large" }, 413);
     let body;
-    try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+    try { body = JSON.parse(rawBody); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const validationError = validateWorkerRegistration(body);
     if (validationError) return json({ ok: false, error: validationError }, 400);
     const workerId = body.workerId.trim();

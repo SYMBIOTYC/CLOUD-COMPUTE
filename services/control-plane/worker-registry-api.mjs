@@ -8,7 +8,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 
-export function isRegistrationPayloadTooLarge(rawBody) {
+export function isWorkerCredentialActive(row) {\n  return Boolean(row && row.state !== "revoked" && !row.revoked_at);\n}\n\nexport function isRegistrationPayloadTooLarge(rawBody) {
   return new TextEncoder().encode(rawBody).byteLength > 16384;
 }
 
@@ -124,7 +124,7 @@ export async function handleWorkerRegistryRequest(request, env) {
 
   if (url.pathname === "/v1/registry/heartbeat" && request.method === "POST") {
     const credential = await workerCredential(request, env);
-    if (!credential || credential.state === "revoked" || credential.revoked_at) return json({ ok: false, error: "unauthorized" }, 401);
+    if (!isWorkerCredentialActive(credential)) return json({ ok: false, error: "unauthorized" }, 401);
     const timestamp = nowIso();
     await env.STATE_DB.batch([
       env.STATE_DB.prepare("UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=? WHERE worker_id=? AND revoked_at IS NULL").bind(timestamp, timestamp, credential.worker_id),

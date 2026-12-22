@@ -53,7 +53,7 @@ The migration was applied to the existing Cloudflare D1 database `symbiotyc-cont
 - Post-probe counts remained zero for workers, capabilities, leases and events; no synthetic worker or job was left in production data.
 
 ### Remaining F2 gap
-The D1 data model is deployed. The Control Plane source now includes registration, heartbeat and worker inventory routes; production Worker deployment and endpoint activation are still pending. Lease lifecycle, drain/revoke administration, and live HTTP integration tests remain incomplete. Do not mark F2 complete until these gates pass.
+The D1 data model is deployed. The Control Plane source now includes registration, heartbeat and worker inventory routes; production Worker deployment and endpoint activation are still pending. Lease lifecycle and live HTTP integration tests remain incomplete. Do not mark F2 complete until these gates pass.
 
 ## Worker credential boundary — migration 0002
 
@@ -71,5 +71,18 @@ The deployed Control Plane source was snapshotted into `services/control-plane/w
 
 Linux CI run `47063037080` passed 11 schema tests, 5 worker-credential tests and 6 OIDC trust tests (22 total); receipt artifact `15697693610`.
 
-PR #9 integrated the modules into the source-controlled Control Plane and was merged as `fed38fe7fba1ba36f39500f7b97a1cad845c095e`. The API source now implements OIDC-protected worker registration and inventory plus worker-token-authenticated heartbeat. The merge CI run `50958850983` completed successfully. The deployed Cloudflare Worker has not yet been updated; workers.dev remains disabled, no GitHub OIDC registration workflow is configured, and no production worker credential has been issued. Drain/revoke, lease lifecycle and credential rotation routes remain future work.
+PR #9 integrated the modules into the source-controlled Control Plane and was merged as `fed38fe7fba1ba36f39500f7b97a1cad845c095e`. The API source now implements OIDC-protected worker registration and inventory plus worker-token-authenticated heartbeat. The merge CI run `50958850983` completed successfully. The deployed Cloudflare Worker has not yet been updated; workers.dev remains disabled, no GitHub OIDC registration workflow is configured, and no production worker credential has been issued. Lease lifecycle and credential rotation routes remain future work.
 
+
+
+## Worker lifecycle administration — PR #13
+
+PR #13 adds source-level, GitHub Actions OIDC-protected administration routes:
+- `POST /v1/registry/workers/{workerId}/drain`: moves a non-revoked worker to `draining`, preserves its credential so the worker can continue heartbeating, and appends a `worker_draining` event.
+- `POST /v1/registry/workers/{workerId}/revoke`: moves the worker to `revoked`, sets `revoked_at` on all active worker credentials, and appends a `worker_revoked` event.
+- Unknown workers return 404; unauthenticated requests return 401; attempts to drain a revoked worker return 409. Repeated requests for an already completed transition are idempotent.
+- Audit insertion is conditional on the worker-state update changing a row, preventing duplicate lifecycle events during concurrent requests. Event records remain protected by the existing append-only D1 triggers.
+
+PR #13 CI evidence: Linux CI and Bootstrap CI passed on head `9c6d7b0fab0da3dd08181b17a7736bf9e2e626a4`; the API contract suite passed all 16 tests, including signed OIDC admin authorization and drain/revoke behavior.
+
+This is source-and-CI evidence only. No production D1 data was changed, no worker credentials were issued or revoked, and the active Cloudflare Worker version was not deployed. Production HTTP integration remains blocked until secure ingress and OIDC environment configuration are provisioned.

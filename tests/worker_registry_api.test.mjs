@@ -107,3 +107,128 @@ test("accepts a registration body exactly at the streaming UTF-8 byte limit", as
   assert.equal(result.tooLarge, false);
   assert.equal(result.body, expected);
 });
+
+
+import { webcrypto } from "node:crypto";
+import { handleWorkerRegistryRequest } from "../services/control-plane/worker-registry-api.mjs";
+
+const adminConfig = {
+  GITHUB_OIDC_AUDIENCE: "symbiotyc-cloud-control-plane",
+  GITHUB_OIDC_REPOSITORY: "SYMBIOTYC/CLOUD-COMPUTE",
+  GITHUB_OIDC_REF: "refs/heads/main",
+  GITHUB_OIDC_WORKFLOW_REF: "SYMBIOTYC/CLOUD-COMPUTE/.github/workflows/linux-ci.yml@refs/heads/main",
+};
+
+let cachedAdminAuth;
+async function makeAdminAuth() {
+  if (cachedAdminAuth) return cachedAdminAuth;
+  const keys = await webcrypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const jwk = await webcrypto.subtle.exportKey("jwk", keys.publicKey);
+  jwk.kid = "lifecycle-test-key";
+  const now = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: jwk.kid })).toString("base64url");
+  const claims = {
+    iss: "https://token.actions.githubusercontent.com",
+    aud: adminConfig.GITHUB_OIDC_AUDIENCE,
+    sub: "repo:SYMBIOTYC/CLOUD-COMPUTE:ref:refs/heads/main",
+    repository: adminConfig.GITHUB_OIDC_REPOSITORY,
+    ref: adminConfig.GITHUB_OIDC_REF,
+    workflow_ref: adminConfig.GITHUB_OIDC_WORKFLOW_REF,
+    event_name: "push",
+    iat: now - 5,
+    nbf: now - 5,
+    exp: now + 120,
+  };
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  const signingInput = header + "." + payload;
+  const signature = await webcrypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(signingInput));
+  cachedAdminAuth = {
+    authorization: "Bearer " + signingInput + "." + Buffer.from(signature).toString("base64url"),
+    jwks: { keys: [jwk] },
+  };
+  return cachedAdminAuth;
+}
+
+function lifecycleDb(worker) {
+  const calls = [];
+  return {
+    calls,
+    prepare(sql) {
+      const statement = {
+        sql,
+        args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          if (sql.includes("FROM compute_workers") && sql.includes("WHERE worker_id=?")) return worker;
+          return null;
+        },
+      };
+      return statement;
+    },
+    async batch(statements) {
+      calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
+      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+    },
+  };
+}
+
+async function withAdminRequest(path, worker) {
+  const auth = await makeAdminAuth();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(auth.jwks);
+  try {
+    const db = lifecycleDb(worker);
+    const response = await handleWorkerRegistryRequest(
+      new Request("https://control.example" + path, { method: "POST", headers: { authorization: auth.authorization } }),
+      { ...adminConfig, STATE_DB: db },
+    );
+    return { response, db };
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test("drains a registered worker and appends an audit event without revoking its credential", async () => {
+  const { response, db } = await withAdminRequest("/v1/registry/workers/runner-01/drain", {
+    worker_id: "runner-01", state: "ready", revoked_at: null,
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, workerId: "runner-01", state: "draining" });
+  assert.equal(db.calls.length, 2);
+  assert.match(db.calls[0].sql, /UPDATE compute_workers SET state='draining'/);
+  assert.match(db.calls[1].sql, /INSERT INTO compute_worker_events/);
+  assert.ok(db.calls[1].sql.includes("WHERE changes()>0"));
+  assert.equal(db.calls.some(call => /UPDATE compute_worker_credentials/.test(call.sql)), false);
+});
+
+test("revokes a worker, all active credentials, and appends an audit event", async () => {
+  const { response, db } = await withAdminRequest("/v1/registry/workers/runner-01/revoke", {
+    worker_id: "runner-01", state: "draining", revoked_at: null,
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, workerId: "runner-01", state: "revoked" });
+  assert.equal(db.calls.length, 3);
+  assert.match(db.calls[0].sql, /UPDATE compute_workers SET state='revoked'/);
+  assert.match(db.calls[1].sql, /INSERT INTO compute_worker_events/);
+  assert.ok(db.calls[1].sql.includes("WHERE changes()>0"));
+  assert.match(db.calls[2].sql, /UPDATE compute_worker_credentials SET revoked_at/);
+});
+
+test("rejects lifecycle mutations when the worker does not exist", async () => {
+  const { response, db } = await withAdminRequest("/v1/registry/workers/missing/drain", null);
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { ok: false, error: "worker_not_found" });
+  assert.equal(db.calls.length, 0);
+});
+
+test("requires GitHub OIDC authorization for lifecycle mutations", async () => {
+  const response = await handleWorkerRegistryRequest(
+    new Request("https://control.example/v1/registry/workers/runner-01/drain", { method: "POST" }),
+    { ...adminConfig, STATE_DB: lifecycleDb({ worker_id: "runner-01", state: "ready", revoked_at: null }) },
+  );
+  assert.equal(response.status, 401);
+});

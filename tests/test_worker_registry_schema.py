@@ -294,9 +294,6 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         self.assertEqual(state, "revoked")
         self.assertEqual(events, 0)
 
-if __name__ == "__main__":
-    unittest.main()
-
 
     def create_heartbeat_credential(self):
         self.db.execute(
@@ -364,3 +361,7 @@ if __name__ == "__main__":
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='heartbeat'"
         ).fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

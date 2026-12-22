@@ -198,6 +198,7 @@ test("drains a registered worker and appends an audit event without revoking its
   assert.equal(db.calls.length, 2);
   assert.match(db.calls[0].sql, /UPDATE compute_workers SET state='draining'/);
   assert.match(db.calls[1].sql, /INSERT INTO compute_worker_events/);
+  assert.match(db.calls[1].sql, /WHERE changes\\(\\)>0/);
   assert.equal(db.calls.some(call => /UPDATE compute_worker_credentials/.test(call.sql)), false);
 });
 

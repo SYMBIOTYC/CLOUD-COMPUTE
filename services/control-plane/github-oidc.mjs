@@ -77,6 +77,7 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
         || typeof notBefore !== "number"
         || !Number.isFinite(notBefore)
         || expiresAt <= issuedAt
+        || notBefore >= expiresAt
         || expiresAt <= nowSeconds
         || issuedAt > nowSeconds + 60
         || nowSeconds - issuedAt > MAX_TOKEN_AGE_SECONDS

@@ -71,6 +71,106 @@ export function validateWorkerRegistration(body) {
   return null;
 }
 
+
+const hasExactKeys = (body, keys) => Object.keys(body).length === keys.length
+  && keys.every(key => Object.prototype.hasOwnProperty.call(body, key));
+
+export function validateLeaseCreateBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)
+      || !hasExactKeys(body, ["workerId", "jobId", "ttlSeconds"])) return "invalid_body";
+  if (typeof body.workerId !== "string"
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(body.workerId)) return "invalid_worker_id";
+  if (typeof body.jobId !== "string" || body.jobId.length < 1 || body.jobId.length > 128
+      || body.jobId.trim() !== body.jobId || /[\\u0000-\\u001f\\u007f]/.test(body.jobId)) return "invalid_job_id";
+  if (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 30 || body.ttlSeconds > 3600) return "invalid_ttl";
+  return null;
+}
+
+export function validateLeaseRenewBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)
+      || !hasExactKeys(body, ["generation", "ttlSeconds"])) return "invalid_body";
+  if (!Number.isSafeInteger(body.generation) || body.generation < 1) return "invalid_generation";
+  if (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 30 || body.ttlSeconds > 3600) return "invalid_ttl";
+  return null;
+}
+
+export function validateLeaseReleaseBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)
+      || !hasExactKeys(body, ["generation"])) return "invalid_body";
+  if (!Number.isSafeInteger(body.generation) || body.generation < 1) return "invalid_generation";
+  return null;
+}
+
+async function readLeaseJsonBody(request) {
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > 4096) return { error: "payload_too_large", status: 413 };
+  let rawBody;
+  try {
+    const bounded = await readBoundedRegistrationBody(request, 4096);
+    if (bounded.tooLarge) return { error: "payload_too_large", status: 413 };
+    rawBody = bounded.body;
+  } catch {
+    return { error: "invalid_body", status: 400 };
+  }
+  try {
+    return { body: JSON.parse(rawBody) };
+  } catch {
+    return { error: "invalid_json", status: 400 };
+  }
+}
+
+function leaseResponse(row) {
+  return {
+    leaseId: row.lease_id,
+    workerId: row.worker_id,
+    jobId: row.job_id,
+    status: row.status,
+    generation: row.generation,
+    issuedAt: row.issued_at,
+    renewedAt: row.renewed_at,
+    expiresAt: row.expires_at,
+    releasedAt: row.released_at,
+    expiredAt: row.expired_at,
+    revokedAt: row.revoked_at,
+  };
+}
+
+async function findLease(env, leaseId) {
+  return env.STATE_DB.prepare(
+    "SELECT lease_id,worker_id,job_id,status,generation,issued_at,renewed_at,expires_at,released_at,expired_at,revoked_at FROM compute_worker_leases WHERE lease_id=? LIMIT 1"
+  ).bind(leaseId).first();
+}
+
+async function expireLease(env, lease, timestamp) {
+  const transitionId = id();
+  const results = await env.STATE_DB.batch([
+    env.STATE_DB.prepare(
+      "UPDATE compute_worker_leases SET status='expired',expired_at=?,expired_transition_id=? WHERE lease_id=? AND generation=? AND status='active' AND expires_at<=?"
+    ).bind(timestamp, transitionId, lease.lease_id, lease.generation, timestamp),
+    env.STATE_DB.prepare(
+      "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT lower(hex(randomblob(16))),worker_id,'lease_expired',json_object('leaseId',lease_id,'generation',generation,'transitionId',?),? FROM compute_worker_leases WHERE expired_transition_id=?"
+    ).bind(transitionId, timestamp, transitionId),
+  ]);
+  return results?.[0]?.meta?.changes === 1;
+}
+
+async function leaseConflictAfterCreate(env, workerId, jobId) {
+  const worker = await env.STATE_DB.prepare(
+    "SELECT worker_id,state,max_concurrency,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+  ).bind(workerId).first();
+  if (!worker) return "worker_not_found";
+  if (worker.state !== "ready" || worker.revoked_at) return "worker_not_eligible";
+  const activeJob = await env.STATE_DB.prepare(
+    "SELECT lease_id FROM compute_worker_leases WHERE job_id=? AND status='active' LIMIT 1"
+  ).bind(jobId).first();
+  if (activeJob) return "job_already_leased";
+  const count = await env.STATE_DB.prepare(
+    "SELECT COUNT(*) AS active_count FROM compute_worker_leases WHERE worker_id=? AND status='active' AND expires_at>?"
+  ).bind(workerId, nowIso()).first();
+  if ((count?.active_count || 0) >= worker.max_concurrency) return "worker_at_capacity";
+  return "worker_not_eligible";
+}
+
 async function adminAuthorized(request, env) {
   const header = request.headers.get("authorization") || "";
   const token = /^Bearer\s+(\S+)$/i.exec(header)?.[1];
@@ -151,6 +251,156 @@ export async function handleWorkerRegistryRequest(request, env) {
     return json({ ok: true, workerId: credential.worker_id, heartbeatAt: timestamp });
   }
 
+
+  const leaseCollection = "/v1/registry/leases";
+  if (url.pathname === leaseCollection && request.method === "POST") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    const parsed = await readLeaseJsonBody(request);
+    if (parsed.error) return json({ ok: false, error: parsed.error }, parsed.status);
+    const validationError = validateLeaseCreateBody(parsed.body);
+    if (validationError) return json({ ok: false, error: validationError }, 400);
+
+    const { workerId, jobId, ttlSeconds } = parsed.body;
+    const worker = await env.STATE_DB.prepare(
+      "SELECT worker_id,state,max_concurrency,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+    ).bind(workerId).first();
+    if (!worker) return json({ ok: false, error: "worker_not_found" }, 404);
+    if (worker.state !== "ready" || worker.revoked_at) {
+      return json({ ok: false, error: "worker_not_eligible" }, 409);
+    }
+
+    const timestamp = nowIso();
+    const expiresAt = new Date(Date.parse(timestamp) + ttlSeconds * 1000).toISOString();
+    const leaseId = "lease-" + id();
+    const expiredTransitionId = id();
+    let results;
+    try {
+      results = await env.STATE_DB.batch([
+        env.STATE_DB.prepare(
+          "UPDATE compute_worker_leases SET status='expired',expired_at=?,expired_transition_id=? WHERE status='active' AND expires_at<=? AND (job_id=? OR worker_id=?)"
+        ).bind(timestamp, expiredTransitionId, timestamp, jobId, workerId),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT lower(hex(randomblob(16))),worker_id,'lease_expired',json_object('leaseId',lease_id,'generation',generation,'transitionId',?),? FROM compute_worker_leases WHERE expired_transition_id=?"
+        ).bind(expiredTransitionId, timestamp, expiredTransitionId),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) SELECT ?,w.worker_id,?,'active',COALESCE((SELECT MAX(generation)+1 FROM compute_worker_leases WHERE job_id=?),1),?,? FROM compute_workers w WHERE w.worker_id=? AND w.state='ready' AND w.revoked_at IS NULL AND (SELECT COUNT(*) FROM compute_worker_leases l WHERE l.worker_id=w.worker_id AND l.status='active' AND l.expires_at>?)<w.max_concurrency AND NOT EXISTS(SELECT 1 FROM compute_worker_leases l WHERE l.job_id=? AND l.status='active')"
+        ).bind(leaseId, jobId, jobId, timestamp, expiresAt, workerId, timestamp, jobId),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+        ).bind(id(), workerId, "lease_created", JSON.stringify({ leaseId, jobId }), timestamp),
+      ]);
+    } catch {
+      const conflict = await leaseConflictAfterCreate(env, workerId, jobId);
+      return json({ ok: false, error: conflict }, conflict === "worker_not_found" ? 404 : 409);
+    }
+    if (results?.[2]?.meta?.changes !== 1) {
+      const conflict = await leaseConflictAfterCreate(env, workerId, jobId);
+      return json({ ok: false, error: conflict }, conflict === "worker_not_found" ? 404 : 409);
+    }
+    const created = await findLease(env, leaseId);
+    return json({ ok: true, lease: leaseResponse(created) }, 201);
+  }
+
+  const renewMatch = new RegExp("^/v1/registry/leases/([^/]+)/renew$").exec(url.pathname);
+  if (renewMatch && request.method === "POST") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    let leaseId;
+    try { leaseId = decodeURIComponent(renewMatch[1]); } catch {
+      return json({ ok: false, error: "invalid_lease_id" }, 400);
+    }
+    if (leaseId.length < 3 || leaseId.length > 128) return json({ ok: false, error: "invalid_lease_id" }, 400);
+    const parsed = await readLeaseJsonBody(request);
+    if (parsed.error) return json({ ok: false, error: parsed.error }, parsed.status);
+    const validationError = validateLeaseRenewBody(parsed.body);
+    if (validationError) return json({ ok: false, error: validationError }, 400);
+    const lease = await findLease(env, leaseId);
+    if (!lease) return json({ ok: false, error: "lease_not_found" }, 404);
+    if (lease.generation !== parsed.body.generation) return json({ ok: false, error: "lease_generation_conflict" }, 409);
+    if (lease.status !== "active") return json({ ok: false, error: "lease_not_active" }, 409);
+
+    const timestamp = nowIso();
+    if (lease.expires_at <= timestamp) {
+      await expireLease(env, lease, timestamp);
+      return json({ ok: false, error: "lease_expired" }, 409);
+    }
+    const expiresAt = new Date(Date.parse(timestamp) + parsed.body.ttlSeconds * 1000).toISOString();
+    const results = await env.STATE_DB.batch([
+      env.STATE_DB.prepare(
+        "UPDATE compute_worker_leases SET renewed_at=?,expires_at=? WHERE lease_id=? AND generation=? AND status='active' AND expires_at>? AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL)"
+      ).bind(timestamp, expiresAt, leaseId, parsed.body.generation, timestamp, lease.worker_id),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+      ).bind(id(), lease.worker_id, "lease_renewed", JSON.stringify({ leaseId, generation: lease.generation, expiresAt }), timestamp),
+    ]);
+    if (results?.[0]?.meta?.changes !== 1) {
+      const current = await findLease(env, leaseId);
+      if (current?.status === "active" && current.expires_at <= timestamp) return json({ ok: false, error: "lease_expired" }, 409);
+      if (current?.status === "revoked") return json({ ok: false, error: "worker_revoked" }, 409);
+      if (current && current.generation !== parsed.body.generation) return json({ ok: false, error: "lease_generation_conflict" }, 409);
+      return json({ ok: false, error: "lease_not_active" }, 409);
+    }
+    return json({ ok: true, lease: leaseResponse(await findLease(env, leaseId)) });
+  }
+
+  const releaseMatch = new RegExp("^/v1/registry/leases/([^/]+)/release$").exec(url.pathname);
+  if (releaseMatch && request.method === "POST") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    let leaseId;
+    try { leaseId = decodeURIComponent(releaseMatch[1]); } catch {
+      return json({ ok: false, error: "invalid_lease_id" }, 400);
+    }
+    if (leaseId.length < 3 || leaseId.length > 128) return json({ ok: false, error: "invalid_lease_id" }, 400);
+    const parsed = await readLeaseJsonBody(request);
+    if (parsed.error) return json({ ok: false, error: parsed.error }, parsed.status);
+    const validationError = validateLeaseReleaseBody(parsed.body);
+    if (validationError) return json({ ok: false, error: validationError }, 400);
+    const lease = await findLease(env, leaseId);
+    if (!lease) return json({ ok: false, error: "lease_not_found" }, 404);
+    if (lease.generation !== parsed.body.generation) return json({ ok: false, error: "lease_generation_conflict" }, 409);
+    if (lease.status === "released") return json({ ok: true, lease: leaseResponse(lease) });
+    if (lease.status === "expired") return json({ ok: false, error: "lease_expired" }, 409);
+    if (lease.status !== "active") return json({ ok: false, error: "lease_not_active" }, 409);
+
+    const timestamp = nowIso();
+    if (lease.expires_at <= timestamp) {
+      await expireLease(env, lease, timestamp);
+      return json({ ok: false, error: "lease_expired" }, 409);
+    }
+    const results = await env.STATE_DB.batch([
+      env.STATE_DB.prepare(
+        "UPDATE compute_worker_leases SET status='released',released_at=? WHERE lease_id=? AND generation=? AND status='active' AND expires_at>? AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL)"
+      ).bind(timestamp, leaseId, parsed.body.generation, timestamp, lease.worker_id),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+      ).bind(id(), lease.worker_id, "lease_released", JSON.stringify({ leaseId, generation: lease.generation }), timestamp),
+    ]);
+    if (results?.[0]?.meta?.changes !== 1) {
+      const current = await findLease(env, leaseId);
+      if (current?.status === "released" && current.generation === parsed.body.generation) {
+        return json({ ok: true, lease: leaseResponse(current) });
+      }
+      if (current?.status === "active" && current.expires_at <= timestamp) return json({ ok: false, error: "lease_expired" }, 409);
+      if (current?.status === "revoked") return json({ ok: false, error: "worker_revoked" }, 409);
+      if (current && current.generation !== parsed.body.generation) return json({ ok: false, error: "lease_generation_conflict" }, 409);
+      return json({ ok: false, error: "lease_not_active" }, 409);
+    }
+    return json({ ok: true, lease: leaseResponse(await findLease(env, leaseId)) });
+  }
+
+  const readLeaseMatch = new RegExp("^/v1/registry/leases/([^/]+)$").exec(url.pathname);
+  if (readLeaseMatch && request.method === "GET") {
+    if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    let leaseId;
+    try { leaseId = decodeURIComponent(readLeaseMatch[1]); } catch {
+      return json({ ok: false, error: "invalid_lease_id" }, 400);
+    }
+    if (leaseId.length < 3 || leaseId.length > 128) return json({ ok: false, error: "invalid_lease_id" }, 400);
+    const lease = await findLease(env, leaseId);
+    if (!lease) return json({ ok: false, error: "lease_not_found" }, 404);
+    return json({ ok: true, lease: leaseResponse(lease) });
+  }
+
+
   const lifecycleMatch = new RegExp("^/v1/registry/workers/([^/]+)/(drain|revoke)$").exec(url.pathname);
   if (lifecycleMatch && request.method === "POST") {
     if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
@@ -198,6 +448,8 @@ export async function handleWorkerRegistryRequest(request, env) {
       return json({ ok: true, workerId, state: "revoked" });
     }
     const timestamp = nowIso();
+    const expiredTransitionId = id();
+    const revokedTransitionId = id();
     const results = await env.STATE_DB.batch([
       env.STATE_DB.prepare(
         "UPDATE compute_workers SET state='revoked',revoked_at=?,updated_at=? WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL"
@@ -206,8 +458,20 @@ export async function handleWorkerRegistryRequest(request, env) {
         "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
       ).bind(id(), workerId, "worker_revoked", JSON.stringify({ source: "github_actions_oidc", previousState: worker.state }), timestamp),
       env.STATE_DB.prepare(
-        "UPDATE compute_worker_credentials SET revoked_at=? WHERE worker_id=? AND revoked_at IS NULL"
-      ).bind(timestamp, workerId),
+        "UPDATE compute_worker_credentials SET revoked_at=? WHERE worker_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state='revoked' AND revoked_at=?)"
+      ).bind(timestamp, workerId, workerId, timestamp),
+      env.STATE_DB.prepare(
+        "UPDATE compute_worker_leases SET status='expired',expired_at=?,expired_transition_id=? WHERE worker_id=? AND status='active' AND expires_at<=? AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state='revoked' AND revoked_at=?)"
+      ).bind(timestamp, expiredTransitionId, workerId, timestamp, workerId, timestamp),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT lower(hex(randomblob(16))),worker_id,'lease_expired',json_object('leaseId',lease_id,'generation',generation,'transitionId',?),? FROM compute_worker_leases WHERE expired_transition_id=?"
+      ).bind(expiredTransitionId, timestamp, expiredTransitionId),
+      env.STATE_DB.prepare(
+        "UPDATE compute_worker_leases SET status='revoked',revoked_at=?,revoked_transition_id=? WHERE worker_id=? AND status='active' AND expires_at>? AND EXISTS(SELECT 1 FROM compute_workers WHERE worker_id=? AND state='revoked' AND revoked_at=?)"
+      ).bind(timestamp, revokedTransitionId, workerId, timestamp, workerId, timestamp),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT lower(hex(randomblob(16))),worker_id,'lease_revoked',json_object('leaseId',lease_id,'generation',generation,'transitionId',?),? FROM compute_worker_leases WHERE revoked_transition_id=?"
+      ).bind(revokedTransitionId, timestamp, revokedTransitionId),
     ]);
     if (results?.[0]?.meta?.changes === 0) {
       const current = await env.STATE_DB.prepare(

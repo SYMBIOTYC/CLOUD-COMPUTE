@@ -303,3 +303,93 @@ test("records a heartbeat only after guarded worker and credential updates succe
   assert.match(db.calls[2].sql, /INSERT INTO compute_worker_events/);
   assert.match(db.calls[2].sql, /WHERE changes\(\)>0/);
 });
+
+
+function rotationDb(activeCredential, batchChanges = [1, 1, 1]) {
+  const calls = [];
+  return {
+    calls,
+    prepare(sql) {
+      return {
+        sql, args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          if (sql.includes("FROM compute_worker_credentials") && sql.includes("JOIN compute_workers")) return activeCredential;
+          return null;
+        },
+      };
+    },
+    async batch(statements) {
+      calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
+      return statements.map((statement, index) => ({
+        success: true, meta: { changes: batchChanges[index] ?? 0 },
+      }));
+    },
+  };
+}
+
+async function withRotationRequest(path, activeCredential, batchChanges) {
+  const auth = await makeAdminAuth();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(auth.jwks);
+  try {
+    const db = rotationDb(activeCredential, batchChanges);
+    const response = await handleWorkerRegistryRequest(
+      new Request("https://control.example" + path, {
+        method: "POST",
+        headers: { authorization: auth.authorization, "content-type": "application/json" },
+        body: JSON.stringify({ expectedCredentialId: "credential-old" }),
+      }),
+      { ...adminConfig, STATE_DB: db },
+    );
+    return { response, db };
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test("rotates a worker credential atomically and returns the new secret once", async () => {
+  const { response, db } = await withRotationRequest(
+    "/v1/registry/workers/runner-01/credentials/rotate",
+    { worker_id: "runner-01", state: "ready", revoked_at: null, credential_id: "credential-old" },
+    [1, 1, 1],
+  );
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.ok, true);
+  assert.equal(result.workerId, "runner-01");
+  assert.match(result.credential, /^swk_[A-Za-z0-9_-]{43}$/);
+  assert.equal(typeof result.credentialExpiresAt, "string");
+  assert.equal(db.calls.length, 3);
+  assert.match(db.calls[0].sql, /UPDATE compute_worker_credentials SET revoked_at=\?,rotated_at=\?/);
+  assert.match(db.calls[0].sql, /credential_id=\?/);
+  assert.match(db.calls[1].sql, /INSERT INTO compute_worker_credentials/);
+  assert.match(db.calls[1].sql, /SELECT/);
+  assert.match(db.calls[1].sql, /changes\(\)>0/);
+  assert.match(db.calls[2].sql, /INSERT INTO compute_worker_events/);
+  assert.match(db.calls[2].sql, /changes\(\)>0/);
+});
+
+test("rejects stale concurrent credential rotation without issuing a second active token", async () => {
+  const { response, db } = await withRotationRequest(
+    "/v1/registry/workers/runner-01/credentials/rotate",
+    { worker_id: "runner-01", state: "ready", revoked_at: null, credential_id: "credential-old" },
+    [0, 0, 0],
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "credential_rotation_conflict" });
+  assert.equal(db.calls.length, 3);
+  assert.match(db.calls[0].sql, /credential_id=\?/);
+  assert.match(db.calls[1].sql, /WHERE changes\(\)>0/);
+});
+
+test("does not rotate credentials for a revoked worker", async () => {
+  const { response, db } = await withRotationRequest(
+    "/v1/registry/workers/runner-01/credentials/rotate",
+    { worker_id: "runner-01", state: "revoked", revoked_at: "2026-12-22T00:00:00.000Z", credential_id: "credential-old" },
+    [0, 0, 0],
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "worker_revoked" });
+  assert.equal(db.calls.length, 0);
+});

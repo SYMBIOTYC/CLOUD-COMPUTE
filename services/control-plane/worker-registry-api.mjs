@@ -8,6 +8,10 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 
+export function isRegistrationPayloadTooLarge(rawBody) {
+  return new TextEncoder().encode(rawBody).byteLength > 16384;
+}
+
 export function validateWorkerRegistration(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return "invalid_body";
   const limits = { workerId: 128, displayName: 160, runtime: 80, osArch: 80, softwareVersion: 80 };
@@ -62,7 +66,7 @@ export async function handleWorkerRegistryRequest(request, env) {
     if (declaredLength > 16384) return json({ ok: false, error: "payload_too_large" }, 413);
     let rawBody;
     try { rawBody = await request.text(); } catch { return json({ ok: false, error: "invalid_body" }, 400); }
-    if (rawBody.length > 16384) return json({ ok: false, error: "payload_too_large" }, 413);
+    if (isRegistrationPayloadTooLarge(rawBody)) return json({ ok: false, error: "payload_too_large" }, 413);
     let body;
     try { body = JSON.parse(rawBody); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const validationError = validateWorkerRegistration(body);

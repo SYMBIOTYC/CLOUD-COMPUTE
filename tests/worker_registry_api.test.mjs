@@ -162,7 +162,7 @@ async function makeAdminAuth() {
   return cachedAdminAuth;
 }
 
-function lifecycleDb(worker) {
+function lifecycleDb(worker, batchChanges = []) {
   const calls = [];
   return {
     calls,
@@ -180,7 +180,9 @@ function lifecycleDb(worker) {
     },
     async batch(statements) {
       calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
-      return statements.map(() => ({ success: true, meta: { changes: 1 } }));
+      return statements.map((statement, index) => ({
+        success: true, meta: { changes: batchChanges[index] ?? 1 },
+      }));
     },
   };
 }
@@ -461,4 +463,21 @@ test("returns same-generation release as idempotent without another transition",
   assert.equal(response.status, 200);
   assert.equal((await response.json()).lease.status, "released");
   assert.equal(db.calls.length, 0);
+});
+
+
+test("reconciles active leases when an already-revoked worker is retried", async () => {
+  const worker = {
+    worker_id: "runner-01", state: "revoked",
+    revoked_at: "2026-12-22T06:00:00.000Z",
+  };
+  const { response, db } = await withAdminRequest(
+    "/v1/registry/workers/runner-01/revoke",
+    worker,
+    [0, 0, 0, 0, 0, 1, 1],
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, workerId: "runner-01", state: "revoked" });
+  assert.match(db.calls[5].sql, /UPDATE compute_worker_leases SET status='revoked'/);
+  assert.match(db.calls[6].sql, /revoked_transition_id/);
 });

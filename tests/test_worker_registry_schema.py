@@ -438,6 +438,14 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
             db.commit()
             with self.assertRaises(sqlite3.IntegrityError):
                 db.executescript(self.sql[-1])
+            columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(compute_worker_leases)"
+            ).fetchall()}
+            self.assertNotIn("expired_at", columns)
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' "
+                "AND name='idx_compute_worker_leases_one_active_job'"
+            ).fetchone())
         finally:
             db.close()
 

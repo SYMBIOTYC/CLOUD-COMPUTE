@@ -220,11 +220,16 @@ test("revokes a worker, all active credentials, and appends an audit event", asy
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, workerId: "runner-01", state: "revoked" });
-  assert.equal(db.calls.length, 3);
+  assert.equal(db.calls.length, 7);
   assert.match(db.calls[0].sql, /UPDATE compute_workers SET state='revoked'/);
   assert.match(db.calls[1].sql, /INSERT INTO compute_worker_events/);
   assert.ok(db.calls[1].sql.includes("WHERE changes()>0"));
   assert.match(db.calls[2].sql, /UPDATE compute_worker_credentials SET revoked_at/);
+  assert.match(db.calls[3].sql, /UPDATE compute_worker_leases SET status='expired'/);
+  assert.match(db.calls[4].sql, /expired_transition_id/);
+  assert.match(db.calls[5].sql, /UPDATE compute_worker_leases SET status='revoked'/);
+  assert.match(db.calls[6].sql, /revoked_transition_id/);
+  assert.notEqual(db.calls[3].args[1], db.calls[5].args[1]);
 });
 
 test("rejects lifecycle mutations when the worker does not exist", async () => {

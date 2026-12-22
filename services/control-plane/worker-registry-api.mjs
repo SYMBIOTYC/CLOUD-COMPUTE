@@ -8,7 +8,11 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 
-export function isWorkerCredentialActive(row) {\n  return Boolean(row && row.state !== "revoked" && !row.revoked_at);\n}\n\nexport function isRegistrationPayloadTooLarge(rawBody) {
+export function isWorkerCredentialActive(row) {
+  return Boolean(row && row.state !== "revoked" && !row.revoked_at);
+}
+
+export function isRegistrationPayloadTooLarge(rawBody) {
   return new TextEncoder().encode(rawBody).byteLength > 16384;
 }
 

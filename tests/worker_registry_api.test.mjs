@@ -241,3 +241,65 @@ test("requires GitHub OIDC authorization for lifecycle mutations", async () => {
   );
   assert.equal(response.status, 401);
 });
+
+
+import { hashWorkerToken } from "../services/worker-registry/auth.mjs";
+
+async function withHeartbeatRequest(batchChanges) {
+  const token = "swk_" + "A".repeat(43);
+  const tokenHash = await hashWorkerToken(token);
+  const calls = [];
+  const db = {
+    calls,
+    prepare(sql) {
+      return {
+        sql, args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          if (sql.includes("FROM compute_worker_credentials")) {
+            return {
+              credential_id: "credential-01", token_hash: tokenHash,
+              worker_id: "runner-01", scopes_json: '{"heartbeat":true}',
+              state: "ready", revoked_at: null,
+            };
+          }
+          return null;
+        },
+      };
+    },
+    async batch(statements) {
+      calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
+      return statements.map((statement, index) => ({
+        success: true, meta: { changes: batchChanges[index] ?? 0 },
+      }));
+    },
+  };
+  const response = await handleWorkerRegistryRequest(
+    new Request("https://control.example/v1/registry/heartbeat", {
+      method: "POST", headers: { authorization: "Bearer " + token },
+    }),
+    { STATE_DB: db },
+  );
+  return { response, db };
+}
+
+test("does not report heartbeat success or append an event when revoke wins the race", async () => {
+  const { response, db } = await withHeartbeatRequest([0, 0, 0]);
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { ok: false, error: "unauthorized" });
+  assert.equal(db.calls.length, 3);
+  assert.ok(db.calls.every(call => !/INSERT INTO compute_worker_events/.test(call.sql)
+    || /WHERE changes\(\)>0/.test(call.sql)));
+  assert.match(db.calls[0].sql, /revoked_at IS NULL/);
+  assert.match(db.calls[0].sql, /EXISTS/);
+  assert.match(db.calls[1].sql, /EXISTS/);
+});
+
+test("records a heartbeat only after guarded worker and credential updates succeed", async () => {
+  const { response, db } = await withHeartbeatRequest([1, 1, 1]);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).workerId, "runner-01");
+  assert.equal(db.calls.length, 3);
+  assert.match(db.calls[2].sql, /INSERT INTO compute_worker_events/);
+  assert.match(db.calls[2].sql, /WHERE changes\(\)>0/);
+});

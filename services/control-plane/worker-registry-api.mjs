@@ -134,11 +134,20 @@ export async function handleWorkerRegistryRequest(request, env) {
     const credential = await workerCredential(request, env);
     if (!credential || credential.state === "revoked" || credential.revoked_at) return json({ ok: false, error: "unauthorized" }, 401);
     const timestamp = nowIso();
-    await env.STATE_DB.batch([
-      env.STATE_DB.prepare("UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=? WHERE worker_id=? AND revoked_at IS NULL").bind(timestamp, timestamp, credential.worker_id),
-      env.STATE_DB.prepare("UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND revoked_at IS NULL").bind(timestamp, credential.credential_id),
-      env.STATE_DB.prepare("INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) VALUES(?,?,?,?,?)").bind(id(), credential.worker_id, "heartbeat", "{}", timestamp),
+    const results = await env.STATE_DB.batch([
+      env.STATE_DB.prepare(
+        "UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=? WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND EXISTS (SELECT 1 FROM compute_worker_credentials WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>?)"
+      ).bind(timestamp, timestamp, credential.worker_id, credential.credential_id, credential.worker_id, timestamp),
+      env.STATE_DB.prepare(
+        "UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked')"
+      ).bind(timestamp, credential.credential_id, credential.worker_id, timestamp, credential.worker_id),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+      ).bind(id(), credential.worker_id, "heartbeat", "{}", timestamp),
     ]);
+    if (results?.[0]?.meta?.changes !== 1 || results?.[1]?.meta?.changes !== 1) {
+      return json({ ok: false, error: "unauthorized" }, 401);
+    }
     return json({ ok: true, workerId: credential.worker_id, heartbeatAt: timestamp });
   }
 

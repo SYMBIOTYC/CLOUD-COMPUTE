@@ -232,3 +232,49 @@ test("requires GitHub OIDC authorization for lifecycle mutations", async () => {
   );
   assert.equal(response.status, 401);
 });
+
+
+test("rejects a heartbeat when worker revocation wins the race after credential lookup", async () => {
+  const calls = [];
+  const db = {
+    prepare(sql) {
+      return {
+        sql,
+        args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          if (sql.includes("FROM compute_worker_credentials")) {
+            return {
+              credential_id: "credential-01",
+              token_hash: "expected-hash",
+              worker_id: "runner-01",
+              state: "ready",
+              revoked_at: null,
+            };
+          }
+          return null;
+        },
+      };
+    },
+    async batch(statements) {
+      calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
+      return [
+        { success: true, meta: { changes: 0 } },
+        { success: true, meta: { changes: 0 } },
+        { success: true, meta: { changes: 0 } },
+      ];
+    },
+  };
+  const response = await handleWorkerRegistryRequest(
+    new Request("https://control.example/v1/registry/heartbeat", {
+      method: "POST",
+      headers: { authorization: "Bearer swk_test-token" },
+    }),
+    { STATE_DB: db },
+  );
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { ok: false, error: "unauthorized" });
+  assert.equal(calls.length, 3);
+  assert.match(calls[2].sql, /INSERT INTO compute_worker_events/);
+  assert.match(calls[2].sql, /WHERE changes\(\)>0/);
+});

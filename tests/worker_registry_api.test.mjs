@@ -63,3 +63,11 @@ test("bounds labels to small scalar metadata", () => {
   ) }), "invalid_labels");
   assert.equal(validateWorkerRegistration({ ...valid, labels: { region: "x".repeat(129) } }), "invalid_labels");
 });
+
+
+test("measures registration payload limits in UTF-8 bytes, not UTF-16 code units", async () => {
+  const { isRegistrationPayloadTooLarge } = await import("../services/control-plane/worker-registry-api.mjs");
+  assert.equal(isRegistrationPayloadTooLarge("a".repeat(16384)), false);
+  assert.equal(isRegistrationPayloadTooLarge("я".repeat(8193)), true);
+  assert.equal(isRegistrationPayloadTooLarge("я".repeat(8192)), false);
+});

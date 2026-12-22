@@ -509,7 +509,7 @@ test("renews only the matching active generation and appends one audit event", a
   assert.equal((await response.json()).lease.generation, 3);
   assert.match(db.calls[0].sql, /generation=\? AND status='active'/);
   assert.match(db.calls[0].sql, /EXISTS\(SELECT 1 FROM compute_workers/);
-  assert.match(db.calls[1].sql, /lease_renewed/);
+  assert.equal(db.calls[1].args[2], "lease_renewed");
 });
 
 test("rejects a stale lease generation before attempting renewal", async () => {
@@ -553,5 +553,5 @@ test("releases an active lease with one guarded transition and one event", async
   assert.equal(response.status, 200);
   assert.equal((await response.json()).lease.status, "released");
   assert.match(db.calls[0].sql, /status='released'/);
-  assert.match(db.calls[1].sql, /lease_released/);
+  assert.equal(db.calls[1].args[2], "lease_released");
 });

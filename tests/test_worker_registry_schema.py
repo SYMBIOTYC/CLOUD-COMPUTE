@@ -363,5 +363,83 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         ).fetchone()[0], 1)
 
 
+
+    def test_lease_lifecycle_migration_adds_transition_markers_and_partial_unique_index(self):
+        columns = {row[1] for row in self.db.execute(
+            "PRAGMA table_info(compute_worker_leases)"
+        ).fetchall()}
+        self.assertTrue({
+            "expired_at", "revoked_at",
+            "expired_transition_id", "revoked_transition_id",
+        }.issubset(columns))
+        indexes = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' "
+            "AND name='idx_compute_worker_leases_one_active_job'"
+        ).fetchone()
+        self.assertIsNotNone(indexes)
+        self.assertIn("WHERE status = 'active'", indexes[0])
+
+    def test_lease_lifecycle_migration_preserves_existing_lease_rows(self):
+        db = sqlite3.connect(":memory:")
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            for migration_sql in self.sql[:-1]:
+                db.executescript(migration_sql)
+            db.execute(
+                "INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,"
+                "max_concurrency,state,labels_json,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?, ?,?,?)",
+                ("worker-preserve", "Preserve", "node", "linux-x64", "0.1", 2,
+                 "ready", "{}", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z"),
+            )
+            db.execute(
+                "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("lease-preserve", "worker-preserve", "job-preserve", "released", 3,
+                 "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"),
+            )
+            db.commit()
+            db.executescript(self.sql[-1])
+            row = db.execute(
+                "SELECT lease_id,worker_id,job_id,status,generation,issued_at,expires_at "
+                "FROM compute_worker_leases WHERE lease_id='lease-preserve'"
+            ).fetchone()
+            self.assertEqual(row, (
+                "lease-preserve", "worker-preserve", "job-preserve", "released", 3,
+                "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z",
+            ))
+            self.assertEqual(db.execute(
+                "SELECT version FROM compute_schema_migrations WHERE version='0004_worker_lease_lifecycle'"
+            ).fetchone(), ("0004_worker_lease_lifecycle",))
+        finally:
+            db.close()
+
+    def test_lease_lifecycle_migration_rejects_duplicate_active_jobs(self):
+        db = sqlite3.connect(":memory:")
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            for migration_sql in self.sql[:-1]:
+                db.executescript(migration_sql)
+            for worker_id in ("worker-dup-01", "worker-dup-02"):
+                db.execute(
+                    "INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,"
+                    "max_concurrency,state,labels_json,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?, ?,?,?)",
+                    (worker_id, "Duplicate", "node", "linux-x64", "0.1", 2,
+                     "ready", "{}", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z"),
+                )
+                db.execute(
+                    "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    ("lease-" + worker_id, worker_id, "job-duplicate", "active", 1,
+                     "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"),
+                )
+            db.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.executescript(self.sql[-1])
+        finally:
+            db.close()
+
+
 if __name__ == "__main__":
     unittest.main()

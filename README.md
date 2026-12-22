@@ -28,6 +28,7 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 - [Public Site](https://symbiotyc.github.io/CLOUD/) — target URL; live publication not verified
 
 ### Component Documentation
+- [Public Component Catalog — Compute class contracts sector](https://github.com/SYMBIOTYC/CLOUD/blob/main/docs/component-catalog.md) — verified catalog entry for this repository
 - Sector: Compute Infrastructure / Scheduler
 - [Sector Wiki] (private Cloud Wiki; access-controlled)
 - [Component Wiki] (private Cloud Wiki; access-controlled)

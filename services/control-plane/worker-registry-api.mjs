@@ -289,10 +289,10 @@ export async function handleWorkerRegistryRequest(request, env) {
           "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,worker_id,'lease_created',json_object('leaseId',lease_id,'jobId',job_id,'generation',generation),? FROM compute_worker_leases WHERE lease_id=? AND changes()>0"
         ).bind(id(), timestamp, leaseId),
       ]);
-    } catch {
+    } catch (error) {
       const conflict = await leaseConflictAfterCreate(env, workerId, jobId);
       if (conflict) return json({ ok: false, error: conflict }, conflict === "worker_not_found" ? 404 : 409);
-      throw new Error("lease_create_batch_failed");
+      throw error;
     }
     if (results?.[2]?.meta?.changes !== 1) {
       const conflict = await leaseConflictAfterCreate(env, workerId, jobId);

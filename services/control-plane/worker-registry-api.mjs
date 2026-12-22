@@ -81,7 +81,7 @@ export function validateLeaseCreateBody(body) {
   if (typeof body.workerId !== "string"
       || !/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(body.workerId)) return "invalid_worker_id";
   if (typeof body.jobId !== "string" || body.jobId.length < 1 || body.jobId.length > 128
-      || body.jobId.trim() !== body.jobId || /[\\u0000-\\u001f\\u007f]/.test(body.jobId)) return "invalid_job_id";
+      || body.jobId.trim() !== body.jobId || /[\u0000-\u001f\u007f]/.test(body.jobId)) return "invalid_job_id";
   if (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 30 || body.ttlSeconds > 3600) return "invalid_ttl";
   return null;
 }
@@ -168,7 +168,7 @@ async function leaseConflictAfterCreate(env, workerId, jobId) {
     "SELECT COUNT(*) AS active_count FROM compute_worker_leases WHERE worker_id=? AND status='active' AND expires_at>?"
   ).bind(workerId, nowIso()).first();
   if ((count?.active_count || 0) >= worker.max_concurrency) return "worker_at_capacity";
-  return "worker_not_eligible";
+  return null;
 }
 
 async function adminAuthorized(request, env) {
@@ -286,16 +286,17 @@ export async function handleWorkerRegistryRequest(request, env) {
           "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) SELECT ?,w.worker_id,?,'active',COALESCE((SELECT MAX(generation)+1 FROM compute_worker_leases WHERE job_id=?),1),?,? FROM compute_workers w WHERE w.worker_id=? AND w.state='ready' AND w.revoked_at IS NULL AND (SELECT COUNT(*) FROM compute_worker_leases l WHERE l.worker_id=w.worker_id AND l.status='active' AND l.expires_at>?)<w.max_concurrency AND NOT EXISTS(SELECT 1 FROM compute_worker_leases l WHERE l.job_id=? AND l.status='active')"
         ).bind(leaseId, jobId, jobId, timestamp, expiresAt, workerId, timestamp, jobId),
         env.STATE_DB.prepare(
-          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
-        ).bind(id(), workerId, "lease_created", JSON.stringify({ leaseId, jobId }), timestamp),
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,worker_id,'lease_created',json_object('leaseId',lease_id,'jobId',job_id,'generation',generation),? FROM compute_worker_leases WHERE lease_id=? AND changes()>0"
+        ).bind(id(), timestamp, leaseId),
       ]);
     } catch {
       const conflict = await leaseConflictAfterCreate(env, workerId, jobId);
-      return json({ ok: false, error: conflict }, conflict === "worker_not_found" ? 404 : 409);
+      if (conflict) return json({ ok: false, error: conflict }, conflict === "worker_not_found" ? 404 : 409);
+      throw new Error("lease_create_batch_failed");
     }
     if (results?.[2]?.meta?.changes !== 1) {
       const conflict = await leaseConflictAfterCreate(env, workerId, jobId);
-      return json({ ok: false, error: conflict }, conflict === "worker_not_found" ? 404 : 409);
+      return json({ ok: false, error: conflict || "worker_not_eligible" }, conflict === "worker_not_found" ? 404 : 409);
     }
     const created = await findLease(env, leaseId);
     return json({ ok: true, lease: leaseResponse(created) }, 201);

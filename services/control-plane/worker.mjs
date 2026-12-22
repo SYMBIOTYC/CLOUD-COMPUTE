@@ -1,3 +1,5 @@
+import { handleWorkerRegistryRequest } from "./worker-registry-api.mjs";
+
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
   headers: {
@@ -197,6 +199,8 @@ el("auth-form").addEventListener("submit", event => {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const registryResponse = await handleWorkerRegistryRequest(request, env);
+    if (registryResponse) return registryResponse;
     if (request.method === 'GET' && url.pathname === '/dashboard') return dashboard();
     if (request.method === 'GET' && url.pathname === '/health') {
       return json({ ok: true, service: 'symbiotyc-cloud-control-plane', version: '0.4.0', database: 'd1', region: 'edge' });

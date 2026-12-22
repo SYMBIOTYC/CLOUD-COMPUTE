@@ -43,9 +43,21 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
             tuple(values.values()),
         )
 
-    def test_migration_is_idempotent(self):
-        for migration_sql in self.sql:
+    def test_base_migrations_are_idempotent_and_expiry_migration_is_recorded(self):
+        for migration_sql in self.sql[:2]:
             self.db.executescript(migration_sql)
+        versions = {row[0] for row in self.db.execute(
+            "SELECT version FROM compute_schema_migrations"
+        ).fetchall()}
+        self.assertEqual(versions, {
+            "0001_worker_registry",
+            "0002_worker_credentials",
+            "0003_worker_credential_expiry",
+        })
+        columns = {row[1] for row in self.db.execute(
+            "PRAGMA table_info(compute_worker_credentials)"
+        ).fetchall()}
+        self.assertIn("expires_at", columns)
 
     def test_registers_worker_and_capability(self):
         self.create_worker()

@@ -303,3 +303,64 @@ test("records a heartbeat only after guarded worker and credential updates succe
   assert.match(db.calls[2].sql, /INSERT INTO compute_worker_events/);
   assert.match(db.calls[2].sql, /WHERE changes\(\)>0/);
 });
+
+
+import {
+  validateLeaseCreateBody,
+  validateLeaseRenewBody,
+  validateLeaseReleaseBody,
+} from "../services/control-plane/worker-registry-api.mjs";
+
+test("accepts bounded lease create requests and rejects unknown fields", () => {
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 300,
+  }), null);
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 300, generation: 1,
+  }), "invalid_body");
+});
+
+test("validates lease create identity and TTL boundaries", () => {
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 30,
+  }), null);
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 3600,
+  }), null);
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 29,
+  }), "invalid_ttl");
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job-123", ttlSeconds: 3601,
+  }), "invalid_ttl");
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: " job-123", ttlSeconds: 300,
+  }), "invalid_job_id");
+  assert.equal(validateLeaseCreateBody({
+    workerId: "runner-01", jobId: "job\n123", ttlSeconds: 300,
+  }), "invalid_job_id");
+});
+
+test("validates renew and release generation contracts", () => {
+  assert.equal(validateLeaseRenewBody({ generation: 1, ttlSeconds: 30 }), null);
+  assert.equal(validateLeaseRenewBody({ generation: 0, ttlSeconds: 30 }), "invalid_generation");
+  assert.equal(validateLeaseRenewBody({ generation: 1, ttlSeconds: 3601 }), "invalid_ttl");
+  assert.equal(validateLeaseReleaseBody({ generation: 1 }), null);
+  assert.equal(validateLeaseReleaseBody({ generation: 1, extra: true }), "invalid_body");
+  assert.equal(validateLeaseReleaseBody({ generation: 1.5 }), "invalid_generation");
+});
+
+test("requires GitHub OIDC authorization for every lease route", async () => {
+  for (const [path, method] of [
+    ["/v1/registry/leases", "POST"],
+    ["/v1/registry/leases/lease-01/renew", "POST"],
+    ["/v1/registry/leases/lease-01/release", "POST"],
+    ["/v1/registry/leases/lease-01", "GET"],
+  ]) {
+    const response = await handleWorkerRegistryRequest(
+      new Request("https://control.example" + path, { method }),
+      { ...adminConfig, STATE_DB: lifecycleDb(null) },
+    );
+    assert.equal(response.status, 401, path);
+  }
+});

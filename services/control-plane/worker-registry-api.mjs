@@ -10,13 +10,15 @@ const id = () => crypto.randomUUID();
 
 export function validateWorkerRegistration(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return "invalid_body";
-  const strings = ["workerId", "displayName", "runtime", "osArch", "softwareVersion"];
-  for (const key of strings) {
-    if (typeof body[key] !== "string" || !body[key].trim() || body[key].length > (key === "displayName" ? 160 : 128)) return "invalid_" + key;
+  const limits = { workerId: 128, displayName: 160, runtime: 80, osArch: 80, softwareVersion: 80 };
+  for (const [key, maximum] of Object.entries(limits)) {
+    if (typeof body[key] !== "string" || !body[key].trim()
+        || body[key].length > maximum || (key === "workerId" && body[key].trim().length < 3)) return "invalid_" + key;
   }
   if (!Number.isInteger(body.maxConcurrency) || body.maxConcurrency < 1 || body.maxConcurrency > 256) return "invalid_maxConcurrency";
   if (body.capabilities !== undefined && (!Array.isArray(body.capabilities) || body.capabilities.length > 128
-      || body.capabilities.some(value => typeof value !== "string" || !value.trim() || value.length > 128))) return "invalid_capabilities";
+      || body.capabilities.some(value => typeof value !== "string" || !value.trim() || value.length > 128)
+      || new Set(body.capabilities.map(value => value.trim())).size !== body.capabilities.length)) return "invalid_capabilities";
   if (body.labels !== undefined && (!body.labels || typeof body.labels !== "object" || Array.isArray(body.labels))) return "invalid_labels";
   return null;
 }

@@ -159,14 +159,21 @@ export async function handleWorkerRegistryRequest(request, env) {
         return json({ ok: true, workerId, state: "draining" });
       }
       const timestamp = nowIso();
-      await env.STATE_DB.batch([
+      const results = await env.STATE_DB.batch([
         env.STATE_DB.prepare(
           "UPDATE compute_workers SET state='draining',updated_at=? WHERE worker_id=? AND state NOT IN ('draining','revoked') AND revoked_at IS NULL"
         ).bind(timestamp, workerId),
         env.STATE_DB.prepare(
-          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) VALUES(?,?,?,?,?)"
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
         ).bind(id(), workerId, "worker_draining", JSON.stringify({ source: "github_actions_oidc", previousState: worker.state }), timestamp),
       ]);
+      if (results?.[0]?.meta?.changes === 0) {
+        const current = await env.STATE_DB.prepare(
+          "SELECT worker_id,state,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+        ).bind(workerId).first();
+        if (current?.state === "draining") return json({ ok: true, workerId, state: "draining" });
+        return json({ ok: false, error: "worker_revoked" }, 409);
+      }
       return json({ ok: true, workerId, state: "draining" });
     }
 
@@ -174,17 +181,24 @@ export async function handleWorkerRegistryRequest(request, env) {
       return json({ ok: true, workerId, state: "revoked" });
     }
     const timestamp = nowIso();
-    await env.STATE_DB.batch([
+    const results = await env.STATE_DB.batch([
       env.STATE_DB.prepare(
         "UPDATE compute_workers SET state='revoked',revoked_at=?,updated_at=? WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL"
       ).bind(timestamp, timestamp, workerId),
       env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+      ).bind(id(), workerId, "worker_revoked", JSON.stringify({ source: "github_actions_oidc", previousState: worker.state }), timestamp),
+      env.STATE_DB.prepare(
         "UPDATE compute_worker_credentials SET revoked_at=? WHERE worker_id=? AND revoked_at IS NULL"
       ).bind(timestamp, workerId),
-      env.STATE_DB.prepare(
-        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) VALUES(?,?,?,?,?)"
-      ).bind(id(), workerId, "worker_revoked", JSON.stringify({ source: "github_actions_oidc", previousState: worker.state }), timestamp),
     ]);
+    if (results?.[0]?.meta?.changes === 0) {
+      const current = await env.STATE_DB.prepare(
+        "SELECT worker_id,state,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+      ).bind(workerId).first();
+      if (current?.state === "revoked" && current.revoked_at) return json({ ok: true, workerId, state: "revoked" });
+      return json({ ok: false, error: "worker_state_conflict" }, 409);
+    }
     return json({ ok: true, workerId, state: "revoked" });
   }
 

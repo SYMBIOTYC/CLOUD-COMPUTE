@@ -78,7 +78,7 @@ const hasExactKeys = (body, keys) => Object.keys(body).length === keys.length
 export function validateLeaseCreateBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)
       || !hasExactKeys(body, ["workerId", "jobId", "ttlSeconds"])) return "invalid_body";
-  if (typeof body.workerId !== "string"
+  if (typeof body.workerId !== "string" || body.workerId.length < 3 || body.workerId.length > 128
       || !/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(body.workerId)) return "invalid_worker_id";
   if (typeof body.jobId !== "string" || body.jobId.length < 1 || body.jobId.length > 128
       || body.jobId.trim() !== body.jobId || /[\u0000-\u001f\u007f]/.test(body.jobId)) return "invalid_job_id";

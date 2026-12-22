@@ -38,3 +38,14 @@ test("rejects malformed capability and label collections", () => {
   assert.equal(validateWorkerRegistration({ ...valid, capabilities: [""] }), "invalid_capabilities");
   assert.equal(validateWorkerRegistration({ ...valid, labels: [] }), "invalid_labels");
 });
+
+test("aligns worker identity and runtime lengths with D1 constraints", () => {
+  assert.equal(validateWorkerRegistration({ ...valid, workerId: "ab" }), "invalid_workerId");
+  assert.equal(validateWorkerRegistration({ ...valid, runtime: "r".repeat(81) }), "invalid_runtime");
+  assert.equal(validateWorkerRegistration({ ...valid, osArch: "a".repeat(81) }), "invalid_osArch");
+  assert.equal(validateWorkerRegistration({ ...valid, softwareVersion: "v".repeat(81) }), "invalid_softwareVersion");
+});
+
+test("rejects duplicate capabilities before the D1 batch", () => {
+  assert.equal(validateWorkerRegistration({ ...valid, capabilities: ["node", " node "] }), "invalid_capabilities");
+});

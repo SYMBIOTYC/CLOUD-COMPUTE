@@ -186,5 +186,113 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
             )
 
 
+
+    def create_active_credential(self, credential_id="credential-1"):
+        self.db.execute(
+            "INSERT INTO compute_worker_credentials"
+            "(credential_id, worker_id, token_hash, scopes_json, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (credential_id, "worker-test-01", "c" * 64, '{}',
+             "2026-12-03T00:00:00Z", "2030-01-01T00:00:00Z"),
+        )
+
+    def test_drain_transition_preserves_credentials_and_audits_once(self):
+        self.create_worker(state="ready")
+        self.create_active_credential()
+        timestamp = "2026-12-03T00:10:00Z"
+        with self.db:
+            self.db.execute(
+                "UPDATE compute_workers SET state='draining',updated_at=? "
+                "WHERE worker_id=? AND state NOT IN ('draining','revoked') AND revoked_at IS NULL",
+                (timestamp, "worker-test-01"),
+            )
+            self.db.execute(
+                "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) "
+                "SELECT ?,?,?,?,? WHERE changes()>0",
+                ("event-drain-1", "worker-test-01", "worker_draining", '{"source":"github_actions_oidc"}', timestamp),
+            )
+        state = self.db.execute(
+            "SELECT state FROM compute_workers WHERE worker_id='worker-test-01'"
+        ).fetchone()[0]
+        revoked_at = self.db.execute(
+            "SELECT revoked_at FROM compute_worker_credentials WHERE credential_id='credential-1'"
+        ).fetchone()[0]
+        self.assertEqual(state, "draining")
+        self.assertIsNone(revoked_at)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='worker_draining'"
+        ).fetchone()[0], 1)
+
+        with self.db:
+            self.db.execute(
+                "UPDATE compute_workers SET state='draining',updated_at=? "
+                "WHERE worker_id=? AND state NOT IN ('draining','revoked') AND revoked_at IS NULL",
+                ("2026-12-03T00:11:00Z", "worker-test-01"),
+            )
+            self.db.execute(
+                "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) "
+                "SELECT ?,?,?,?,? WHERE changes()>0",
+                ("event-drain-duplicate", "worker-test-01", "worker_draining", "{}", "2026-12-03T00:11:00Z"),
+            )
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='worker_draining'"
+        ).fetchone()[0], 1)
+
+    def test_revoke_transition_revokes_credentials_and_audits_atomically(self):
+        self.create_worker(state="draining")
+        self.create_active_credential()
+        timestamp = "2026-12-03T00:20:00Z"
+        with self.db:
+            self.db.execute(
+                "UPDATE compute_workers SET state='revoked',revoked_at=?,updated_at=? "
+                "WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL",
+                (timestamp, timestamp, "worker-test-01"),
+            )
+            self.db.execute(
+                "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) "
+                "SELECT ?,?,?,?,? WHERE changes()>0",
+                ("event-revoke-1", "worker-test-01", "worker_revoked", '{"source":"github_actions_oidc"}', timestamp),
+            )
+            self.db.execute(
+                "UPDATE compute_worker_credentials SET revoked_at=? "
+                "WHERE worker_id=? AND revoked_at IS NULL",
+                (timestamp, "worker-test-01"),
+            )
+        worker = self.db.execute(
+            "SELECT state,revoked_at FROM compute_workers WHERE worker_id='worker-test-01'"
+        ).fetchone()
+        credential = self.db.execute(
+            "SELECT revoked_at FROM compute_worker_credentials WHERE credential_id='credential-1'"
+        ).fetchone()
+        event_count = self.db.execute(
+            "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='worker_revoked'"
+        ).fetchone()[0]
+        self.assertEqual(worker, ("revoked", timestamp))
+        self.assertEqual(credential, (timestamp,))
+        self.assertEqual(event_count, 1)
+
+    def test_stale_drain_cannot_overwrite_revoke_or_append_a_false_event(self):
+        self.create_worker(state="revoked", revoked_at="2026-12-03T00:30:00Z")
+        timestamp = "2026-12-03T00:31:00Z"
+        with self.db:
+            self.db.execute(
+                "UPDATE compute_workers SET state='draining',updated_at=? "
+                "WHERE worker_id=? AND state NOT IN ('draining','revoked') AND revoked_at IS NULL",
+                (timestamp, "worker-test-01"),
+            )
+            self.db.execute(
+                "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) "
+                "SELECT ?,?,?,?,? WHERE changes()>0",
+                ("event-stale-drain", "worker-test-01", "worker_draining", "{}", timestamp),
+            )
+        state = self.db.execute(
+            "SELECT state FROM compute_workers WHERE worker_id='worker-test-01'"
+        ).fetchone()[0]
+        events = self.db.execute(
+            "SELECT COUNT(*) FROM compute_worker_events WHERE event_type='worker_draining'"
+        ).fetchone()[0]
+        self.assertEqual(state, "revoked")
+        self.assertEqual(events, 0)
+
 if __name__ == "__main__":
     unittest.main()

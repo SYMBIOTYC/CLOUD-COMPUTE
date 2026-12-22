@@ -13,6 +13,15 @@ const valid = {
   labels: { pool: "github-hosted" },
 };
 
+test("worker credentials require an explicit heartbeat scope", async () => {
+  const { hasWorkerScope } = await import("../services/control-plane/worker-registry-api.mjs");
+  assert.equal(hasWorkerScope('{"heartbeat":true}', "heartbeat"), true);
+  assert.equal(hasWorkerScope('{"inventory":true}', "heartbeat"), false);
+  assert.equal(hasWorkerScope('{"heartbeat":false}', "heartbeat"), false);
+  assert.equal(hasWorkerScope('[]', "heartbeat"), false);
+  assert.equal(hasWorkerScope("not-json", "heartbeat"), false);
+});
+
 test("accepts a complete worker registration contract", () => {
   assert.equal(validateWorkerRegistration(valid), null);
 });

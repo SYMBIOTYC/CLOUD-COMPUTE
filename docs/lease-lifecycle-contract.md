@@ -118,7 +118,7 @@ Terminal states are `released`, `expired`, and `revoked`. A new assignment for t
 
 ## Database and atomicity requirements
 
-A follow-up migration is expected to add a partial unique index for one active lease per job:
+A follow-up migration must add `expired_at` and `revoked_at` nullable timestamps to `compute_worker_leases`, in addition to the partial unique index below. These transition timestamps are required to identify rows changed by the current transaction and emit exactly one event per lease; querying all rows already in a terminal state would duplicate audit events on retries. Expiration updates set `expired_at` only when transitioning `active` rows whose `expires_at <= now`; worker revocation sets `revoked_at` only when transitioning that worker's `active` rows. Event insertion selects only rows whose corresponding transition timestamp equals the request's single server-generated timestamp. Migration tests must verify both columns are additive and existing rows remain unchanged.\n\nA follow-up migration is expected to add a partial unique index for one active lease per job:
 
 ```sql
 CREATE UNIQUE INDEX IF NOT EXISTS idx_compute_worker_leases_one_active_job

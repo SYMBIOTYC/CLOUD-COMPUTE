@@ -236,7 +236,7 @@ test("requires GitHub OIDC authorization for lifecycle mutations", async () => {
 
 test("rejects a heartbeat when worker revocation wins the race after credential lookup", async () => {
   const { hashWorkerToken } = await import("../services/worker-registry/auth.mjs");
-  const tokenHash = await hashWorkerToken("swk_test-token");
+  const tokenHash = await hashWorkerToken("swk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
   const calls = [];
   const db = {
     prepare(sql) {
@@ -270,7 +270,7 @@ test("rejects a heartbeat when worker revocation wins the race after credential 
   const response = await handleWorkerRegistryRequest(
     new Request("https://control.example/v1/registry/heartbeat", {
       method: "POST",
-      headers: { authorization: "Bearer swk_test-token" },
+      headers: { authorization: "Bearer swk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
     }),
     { STATE_DB: db },
   );

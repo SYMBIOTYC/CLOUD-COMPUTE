@@ -401,7 +401,10 @@ async function withAdminDbRequest(request, db) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json(auth.jwks);
   try {
-    const response = await handleWorkerRegistryRequest(request, { ...adminConfig, STATE_DB: db });
+    const headers = new Headers(request.headers);
+    headers.set("authorization", auth.authorization);
+    const authorizedRequest = new Request(request, { headers });
+    const response = await handleWorkerRegistryRequest(authorizedRequest, { ...adminConfig, STATE_DB: db });
     return response;
   } finally {
     globalThis.fetch = originalFetch;

@@ -270,7 +270,7 @@ test("rejects a heartbeat when worker revocation wins the race after credential 
   const response = await handleWorkerRegistryRequest(
     new Request("https://control.example/v1/registry/heartbeat", {
       method: "POST",
-      headers: { authorization: "Bearer swk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+      headers: { authorization: "Bearer " + token },
     }),
     { STATE_DB: db },
   );

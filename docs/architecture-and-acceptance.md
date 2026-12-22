@@ -53,7 +53,7 @@ The migration was applied to the existing Cloudflare D1 database `symbiotyc-cont
 - Post-probe counts remained zero for workers, capabilities, leases and events; no synthetic worker or job was left in production data.
 
 ### Remaining F2 gap
-This is a deployed data model, not yet a usable Worker Registry service. The deployed Control Plane currently has no registration, heartbeat, lease renewal, drain, revoke or worker lookup API routes. Do not mark F2 complete until those routes exist and pass integration tests against the live D1 schema.
+The D1 data model is deployed. The Control Plane source now includes registration, heartbeat and worker inventory routes; production Worker deployment and endpoint activation are still pending. Lease lifecycle, drain/revoke administration, and live HTTP integration tests remain incomplete. Do not mark F2 complete until these gates pass.
 
 ## Worker credential boundary — migration 0002
 
@@ -61,7 +61,7 @@ Migration `0002_worker_credentials.sql` adds `compute_worker_credentials`. It st
 
 The migration was applied to the same production D1 database and recorded in `compute_schema_migrations`. Live negative probes rejected a short hash and non-object scopes JSON; the credentials table remains empty. Linux CI run `47062306896` passed all 11 schema tests and emitted receipt artifact `15696659295`.
 
-This is storage groundwork only. Credential issuance, one-time secret delivery, hashing, verification, rotation and revocation endpoints are not implemented. Do not issue credentials or accept worker heartbeats until those flows are implemented and reviewed.
+Migration `0003_worker_credential_expiry.sql` adds a 30-day credential expiry and lookup index. It was applied to production D1 on 2026-12-22 and verified in the migration ledger. The source now creates one-time `swk_` credentials during successful OIDC registration and authenticates heartbeat requests by SHA-256 token hash. No production credential has been issued.
 
 ## Authentication primitives and source-control baseline
 
@@ -71,5 +71,5 @@ The deployed Control Plane source was snapshotted into `services/control-plane/w
 
 Linux CI run `47063037080` passed 11 schema tests, 5 worker-credential tests and 6 OIDC trust tests (22 total); receipt artifact `15697693610`.
 
-These modules are tested source code only. They are not yet wired into the deployed Control Plane Worker, no GitHub OIDC permission has been granted to the integration workflow, no public Worker endpoint has been enabled for registry operations, and no worker token has been issued. The deployed API still lacks registration, heartbeat, drain, revoke and credential-rotation routes.
+PR #9 integrated the modules into the source-controlled Control Plane and was merged as `fed38fe7fba1ba36f39500f7b97a1cad845c095e`. The API source now implements OIDC-protected worker registration and inventory plus worker-token-authenticated heartbeat. The merge CI run `50958850983` completed successfully. The deployed Cloudflare Worker has not yet been updated; workers.dev remains disabled, no GitHub OIDC registration workflow is configured, and no production worker credential has been issued. Drain/revoke, lease lifecycle and credential rotation routes remain future work.
 

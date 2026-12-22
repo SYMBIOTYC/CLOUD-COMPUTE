@@ -40,7 +40,7 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 
 ## Worker Registry implementation
 
-The additive D1 schema is implemented in [migration 0001](migrations/0001_worker_registry.sql) and covered by [eight schema tests](tests/test_worker_registry_schema.py). It is deployed to the existing Cloudflare D1 control-state database. The deployed schema is not yet a Worker Registry API; registration, heartbeat, lease lifecycle and worker authentication endpoints remain the next implementation gate.
+The additive D1 schema is implemented in [migrations](migrations/) and deployed to the existing Cloudflare D1 control-state database. The source-controlled Control Plane now includes GitHub Actions OIDC-protected registration and inventory routes plus worker-token-authenticated heartbeat. Production Worker deployment and public endpoint activation remain separate acceptance gates.
 
 See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 

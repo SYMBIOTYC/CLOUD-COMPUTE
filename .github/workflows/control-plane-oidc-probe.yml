@@ -33,6 +33,8 @@ jobs:
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$OIDC_AUDIENCE")"
           token="$(printf '%s' "$response" | jq -er '.value')"
           echo "::add-mask::$token"
+          payload="$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null)"
+          printf '%s' "$payload" | jq '{iss,aud,sub,repository,ref,workflow_ref,event_name,iat,exp,nbf}'
           printf '%s' "$token" > "$RUNNER_TEMP/control-plane-oidc-token"
 
       - name: Verify OIDC access to the registry

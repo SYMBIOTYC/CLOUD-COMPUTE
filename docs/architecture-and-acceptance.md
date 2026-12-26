@@ -1,7 +1,13 @@
 # Compute Federation — verified bootstrap state
 
+## Authority boundary — read before deployment
+
+This document records a separate, legacy Control Plane deployment (`symbiotyc-cloud-control-plane`, D1 `symbiotyc-control-state`). It is not the canonical federation Worker Registry. The authoritative federation control plane is [SYMBIOTYC/GROUP](https://github.com/SYMBIOTYC/GROUP), which owns worker identity/enrollment, heartbeat, scheduling, capacity reservation, dispatch coordination, and audit.
+
+The legacy Worker v11 and its lease API remain isolated and have an empty registry. Their OIDC probe and migration status must not be interpreted as proof of GROUP worker enrollment or federation compute capacity. Do not enroll a production host in this legacy registry or enable a parallel scheduler. Canonical worker onboarding must follow GROUP's [Worker Identity and Enrollment Contract](https://github.com/SYMBIOTYC/GROUP/blob/main/docs/worker-identity-and-enrollment-contract.md) and its separate Provisioner/backup release gates.
+
 ## Scope
-This repository defines the shared compute control-plane contracts. It is not itself a deployed scheduler or worker registry.
+This file records the isolated legacy Control Plane's deployment and acceptance evidence. It does not supersede GROUP's canonical federation architecture.
 
 ## Current production acceptance — 2026-12-27
 

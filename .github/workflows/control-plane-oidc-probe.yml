@@ -19,19 +19,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Request short-lived GitHub OIDC token
-        id: oidc
         shell: bash
         env:
-          OIDC_REQUEST_URL: ${{ secrets.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          OIDC_REQUEST_TOKEN: ${{ secrets.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
           OIDC_AUDIENCE: symbiotyc-cloud-control-plane
         run: |
           set -euo pipefail
-          test -n "$OIDC_REQUEST_URL"
-          test -n "$OIDC_REQUEST_TOKEN"
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}"
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"
           response="$(curl --fail --silent --show-error \
-            -H "Authorization: bearer $OIDC_REQUEST_TOKEN" \
-            "${OIDC_REQUEST_URL}&audience=$OIDC_AUDIENCE")"
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$OIDC_AUDIENCE")"
           token="$(printf '%s' "$response" | jq -er '.value')"
           echo "::add-mask::$token"
           printf '%s' "$token" > "$RUNNER_TEMP/control-plane-oidc-token"

@@ -3,6 +3,15 @@
 ## Scope
 This repository defines the shared compute control-plane contracts. It is not itself a deployed scheduler or worker registry.
 
+## Current production acceptance — 2026-12-26
+
+- Cloudflare Worker `symbiotyc-cloud-control-plane` version 11 is active at 100% traffic (deployment `d09b6429-331f-4d49-9edc-367f262e989c`).
+- Production D1 migration `0004_worker_lease_lifecycle` is applied and recorded. The lifecycle columns and partial unique active-job index were verified; the production lease table remains empty.
+- Cloudflare Access protects the Worker hostname for the owner identity. Only the explicit `/v1/registry/*` paths are public at the Access layer; admin routes verify short-lived GitHub Actions OIDC, while heartbeat verifies a per-worker credential. The dashboard and health path remain behind Access.
+- Anonymous HTTP probes confirmed registry endpoints return application-level 401 without OIDC and `/health` returns Access `login_required`.
+- The read-only GitHub Actions OIDC registry probe passed after the immutable GitHub subject format was added to the verifier (workflow run `52008037048`, successful rerun job `160803733911`).
+- No production worker or worker credential has been registered. Therefore a real worker heartbeat and end-to-end lease create/renew/release/revoke cycle are still pending; source/SQLite tests and the OIDC read probe do not prove those flows.
+
 ## Execution classes
 | Class | Runtime | Trust boundary | Current evidence |
 |---|---|---|---|
@@ -52,8 +61,8 @@ The migration was applied to the existing Cloudflare D1 database `symbiotyc-cont
 - Live D1 negative probes rejected invalid state, zero concurrency, orphan capability, orphan lease and invalid lease time window.
 - Post-probe counts remained zero for workers, capabilities, leases and events; no synthetic worker or job was left in production data.
 
-### Remaining F2 gap
-The D1 data model is deployed. The Control Plane source now includes registration, heartbeat and worker inventory routes; production Worker deployment and endpoint activation are still pending. Lease lifecycle and live HTTP integration tests remain incomplete. Do not mark F2 complete until these gates pass.
+### Remaining F2 gap — updated 2026-12-26
+The Control Plane and lease schema are deployed, and protected GitHub OIDC registry access is live. No real production worker is registered, so worker enrollment, heartbeat, and end-to-end lease transitions against a live worker remain unverified. Do not mark full F2 complete until those runtime flows and ACL/audit checks pass.
 
 ## Worker credential boundary — migration 0002
 
@@ -71,7 +80,7 @@ The deployed Control Plane source was snapshotted into `services/control-plane/w
 
 Linux CI run `47063037080` passed 11 schema tests, 5 worker-credential tests and 6 OIDC trust tests (22 total); receipt artifact `15697693610`.
 
-PR #9 integrated the modules into the source-controlled Control Plane and was merged as `fed38fe7fba1ba36f39500f7b97a1cad845c095e`. The API source now implements OIDC-protected worker registration and inventory plus worker-token-authenticated heartbeat. The merge CI run `50958850983` completed successfully. The deployed Cloudflare Worker has not yet been updated; workers.dev remains disabled, no GitHub OIDC registration workflow is configured, and no production worker credential has been issued. Lease lifecycle and credential rotation routes remain future work.
+PR #9 integrated the modules into the source-controlled Control Plane and was merged as `fed38fe7fba1ba36f39500f7b97a1cad845c095e`. The API source now implements OIDC-protected worker registration and inventory plus worker-token-authenticated heartbeat. The merge CI run `50958850983` completed successfully. The original deployment note above was superseded on 2026-12-26: the Worker is now deployed behind Cloudflare Access, and the read-only GitHub OIDC probe is configured. No production worker credential has been issued because no worker has yet been enrolled.
 
 
 
@@ -85,7 +94,7 @@ PR #13 adds source-level, GitHub Actions OIDC-protected administration routes:
 
 PR #13 CI evidence: Linux CI and Bootstrap CI passed on final PR head `d5b697810026e43b296bc02403c989834b4c421c`; post-merge CI also passed on `f8a432dcce822f9ceef3aca3ae056ecc05ddee27`. The API contract suite passed all 16 tests, including signed OIDC admin authorization and drain/revoke behavior.
 
-This is source-and-CI evidence only. No production D1 data was changed, no worker credentials were issued or revoked, and the active Cloudflare Worker version was not deployed. Production HTTP integration remains blocked until secure ingress and OIDC environment configuration are provisioned.
+This records the source-only state before the 2026-12-26 rollout. Secure Access ingress, OIDC trust bindings, D1 migration 0004 and Worker version 11 are now deployed. The remaining runtime gate is a real enrolled worker and its lifecycle transitions.
 
 
 PR #15 adds three SQLite transaction-level regression tests using the same migrations and lifecycle SQL statements: drain preserves active credentials and emits only one event, revoke updates the worker and active credentials with an audit event, and a stale drain cannot overwrite a revoked worker or emit a false event. Both CI workflows passed on PR head `3657d90a0672897fef8db3fc60fd46a41c051bd7`; post-merge CI passed on `5889327a97e25fe26fa805496f4ac46d1713492d`. These tests validate SQLite statement semantics, not a live Cloudflare D1 endpoint.
@@ -102,4 +111,4 @@ Verification:
 - Migration tests verify additive columns, preservation of existing lease rows, and fail-fast rejection of duplicate active job IDs before schema alteration.
 - PR #26 adds SQLite execution of the exact SQL strings embedded in the API source. It verifies create capacity/uniqueness guards, generation increment, renew/release updates, and worker-revoke expiry/revocation audit transitions. Both CI workflows passed.
 
-**Deployment boundary:** migration 0004 is source-controlled but has not been applied to the production D1 database. The deployed Cloudflare Worker remains unchanged. Production migration, Worker deployment, ingress activation, and live HTTP integration remain separate acceptance gates; do not mark F2 complete based on source/CI evidence alone.
+**Deployment status — 2026-12-26:** migration 0004 is applied to production D1 and Worker version 11 is active behind Cloudflare Access. The GitHub OIDC registry read probe passes. Full F2 acceptance remains open until a real worker is enrolled and live heartbeat plus lease create/renew/release/revoke flows are exercised with ACL and audit verification.

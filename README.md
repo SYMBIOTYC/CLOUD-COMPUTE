@@ -2,6 +2,8 @@
 
 Control-plane contracts and scheduling for Symbiotyc Compute Federation.
 
+> **Architecture boundary:** this repository contains a separately deployed legacy/isolated Worker Registry and lease lifecycle implementation. It is not the canonical federation Worker Registry. **SYMBIOTYC/GROUP owns authoritative Worker identity, enrollment, heartbeat, scheduling, capacity reservations, dispatch coordination, and audit.** Do not enroll production workers into this repository's legacy registry or enable a second scheduler. Use [GROUP](https://github.com/SYMBIOTYC/GROUP) and its approved enrollment contract for canonical federation work.
+
 ## Execution classes
 - **Linux CI:** ephemeral GitHub-hosted Ubuntu 24.04 runners for repository checks.
 - **CPU workers:** separately managed compute workers with explicit capabilities, capacity, leases, isolation, and provenance.
@@ -16,10 +18,9 @@ This repository describes architecture and bootstrap contracts. A README or work
 
 [Architecture and acceptance](docs/architecture-and-acceptance.md)
 
-
 ## Bootstrap CI status
 
-The Ubuntu 24.04 workflow validates the repository baseline and emits a short-lived CI execution receipt. A passing hosted CI run proves only that repository validation executed; it does not prove that a Worker Registry, dispatcher, cloud trust, or persistent compute worker is deployed.
+The Ubuntu 24.04 workflow validates the repository baseline and emits a short-lived CI execution receipt. A passing hosted CI run proves only that repository validation executed; it does not prove a Worker Registry, dispatcher, cloud trust, or persistent compute worker is deployed.
 
 ## SYMBIOTYC Cloud — Documentation & Integration
 
@@ -33,23 +34,15 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 - [Component Wiki] (private Cloud Wiki; access-controlled)
 
 ### Ownership
-- Platform architecture: private Cloud Wiki
+- Platform architecture and federation Worker Registry: [SYMBIOTYC/GROUP](https://github.com/SYMBIOTYC/GROUP)
 - Public API contracts and catalogs: SYMBIOTYC/CLOUD
-- Component implementation: this repository
+- This repository: isolated legacy Control Plane, its OIDC integration, and lease lifecycle implementation
 - Cross-project inventory and relationships: SYMBIOTYC/Ecosystem-Registry
 
-## Worker Registry implementation
+## Isolated legacy Worker Registry
 
-The additive D1 schema and lease lifecycle migration are deployed to the existing Cloudflare D1 control-state database. Cloudflare Access protects the Worker hostname; only registry paths are Access-bypassed and remain protected by GitHub Actions OIDC or worker credentials. Worker version 11 is active.
+This repository's additive D1 schema and lease lifecycle migration are deployed to the separate Cloudflare D1 database `symbiotyc-control-state`. Cloudflare Access protects the Worker hostname; registry routes additionally require GitHub Actions OIDC or a per-worker credential. Worker version 11 is active.
 
-See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
+The legacy registry currently has no workers, credentials, capabilities, leases, or worker events. Its OIDC read-only probe is not evidence of canonical GROUP enrollment, a live federation worker, or production compute capacity. Do not issue a worker credential here unless a separate, explicitly approved use case requires this isolated registry.
 
-## Worker credentials
-
-[Migration 0002](migrations/0002_worker_credentials.sql) adds per-worker credential storage with SHA-256 hashes only, scoped JSON and one active credential per worker. OIDC-protected registration issues a 256-bit `swk_` credential once; only its SHA-256 hash is persisted, and the credential expires after 30 days. Worker-token-authenticated heartbeat updates the registry. OIDC-protected `drain` preserves heartbeat access, while `revoke` disables the worker and revokes all active credentials. No production worker credential has been issued because no real worker has yet been enrolled. The active Worker now includes the registration and heartbeat routes.
-
-
-
-## Worker Lease Lifecycle
-
-The source-controlled Control Plane includes OIDC-admin-protected lease create, renew, release and read routes, generation fencing, concurrency checks, and atomic lease expiry/revocation audit transitions. Migration 0004 and SQLite SQL-level regression tests are source-controlled. **Migration 0004 is applied to production D1 and Worker version 11 is active.** The GitHub OIDC read-only registry probe passed; end-to-end lease transitions still require a real enrolled worker. See [lease lifecycle acceptance evidence](docs/architecture-and-acceptance.md#worker-lease-lifecycle--source-implementation-status-2026-12-22).
+See [architecture and acceptance evidence](docs/architecture-and-acceptance.md) and the [GROUP Worker Registry contract](https://github.com/SYMBIOTYC/GROUP/blob/main/docs/worker-identity-and-enrollment-contract.md).

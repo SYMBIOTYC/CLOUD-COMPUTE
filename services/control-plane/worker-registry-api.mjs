@@ -180,6 +180,7 @@ async function adminAuthorized(request, env) {
     repository: env.GITHUB_OIDC_REPOSITORY,
     ref: env.GITHUB_OIDC_REF,
     workflowRef: env.GITHUB_OIDC_WORKFLOW_REF,
+    subject: env.GITHUB_OIDC_SUBJECT,
   });
 }
 

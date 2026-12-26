@@ -40,6 +40,7 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
     repository,
     ref,
     workflowRef,
+    subject,
     jwks,
     cryptoImpl = globalThis.crypto,
     fetchImpl = globalThis.fetch,
@@ -59,7 +60,9 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
     const claims = decodeJsonPart(parts[1]);
     if (header.alg !== "RS256" || typeof header.kid !== "string") return false;
 
-    const expectedSubject = `repo:${repository}:ref:${ref}`;
+    const expectedSubject = typeof subject === "string" && subject.length > 0
+      ? subject
+      : `repo:${repository}:ref:${ref}`;
     const issuedAt = claims.iat;
     const expiresAt = claims.exp;
     const notBefore = claims.nbf === undefined ? 0 : claims.nbf;

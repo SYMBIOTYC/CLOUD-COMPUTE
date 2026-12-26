@@ -100,3 +100,27 @@ test("rejects a modified signature", async () => {
   parts[2] = (parts[2][0] === "A" ? "B" : "A") + parts[2].slice(1);
   assert.equal(await verifyGitHubActionsOidc(parts.join("."), { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
 });
+
+test("accepts GitHub's immutable repository-id subject when explicitly configured", async () => {
+  const immutableSubject = "repo:SYMBIOTYC@312847722/CLOUD-COMPUTE@1474308141:ref:refs/heads/main";
+  const signed = await signedToken({ sub: immutableSubject });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, {
+    ...EXPECTED,
+    subject: immutableSubject,
+    jwks: signed.jwks,
+    cryptoImpl: webcrypto,
+    nowSeconds: 1796280000,
+  }), true);
+});
+
+test("rejects a GitHub immutable subject that does not match the configured repository identity", async () => {
+  const actualSubject = "repo:SYMBIOTYC@312847722/CLOUD-COMPUTE@1474308141:ref:refs/heads/main";
+  const signed = await signedToken({ sub: actualSubject });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, {
+    ...EXPECTED,
+    subject: "repo:SYMBIOTYC@312847722/CLOUD-COMPUTE@999999999:ref:refs/heads/main",
+    jwks: signed.jwks,
+    cryptoImpl: webcrypto,
+    nowSeconds: 1796280000,
+  }), false);
+});

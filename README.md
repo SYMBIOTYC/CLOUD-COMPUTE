@@ -40,16 +40,16 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 
 ## Worker Registry implementation
 
-The additive D1 schema is implemented in [migrations](migrations/) and deployed to the existing Cloudflare D1 control-state database. The source-controlled Control Plane includes GitHub Actions OIDC-protected registration, inventory, drain and revoke routes, plus worker-token-authenticated heartbeat. Production Worker deployment and public endpoint activation remain separate acceptance gates.
+The additive D1 schema and lease lifecycle migration are deployed to the existing Cloudflare D1 control-state database. Cloudflare Access protects the Worker hostname; only registry paths are Access-bypassed and remain protected by GitHub Actions OIDC or worker credentials. Worker version 11 is active.
 
 See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 
 ## Worker credentials
 
-[Migration 0002](migrations/0002_worker_credentials.sql) adds per-worker credential storage with SHA-256 hashes only, scoped JSON and one active credential per worker. OIDC-protected registration issues a 256-bit `swk_` credential once; only its SHA-256 hash is persisted, and the credential expires after 30 days. Worker-token-authenticated heartbeat updates the registry. OIDC-protected `drain` preserves heartbeat access, while `revoke` disables the worker and revokes all active credentials. No production worker credential has been issued, and the active Cloudflare Worker has not yet been updated to this source.
+[Migration 0002](migrations/0002_worker_credentials.sql) adds per-worker credential storage with SHA-256 hashes only, scoped JSON and one active credential per worker. OIDC-protected registration issues a 256-bit `swk_` credential once; only its SHA-256 hash is persisted, and the credential expires after 30 days. Worker-token-authenticated heartbeat updates the registry. OIDC-protected `drain` preserves heartbeat access, while `revoke` disables the worker and revokes all active credentials. No production worker credential has been issued because no real worker has yet been enrolled. The active Worker now includes the registration and heartbeat routes.
 
 
 
 ## Worker Lease Lifecycle
 
-The source-controlled Control Plane includes OIDC-admin-protected lease create, renew, release and read routes, generation fencing, concurrency checks, and atomic lease expiry/revocation audit transitions. Migration 0004 and SQLite SQL-level regression tests are source-controlled. **Migration 0004 has not been applied to production D1, and the deployed Worker has not been updated.** See [lease lifecycle acceptance evidence](docs/architecture-and-acceptance.md#worker-lease-lifecycle--source-implementation-status-2026-12-22).
+The source-controlled Control Plane includes OIDC-admin-protected lease create, renew, release and read routes, generation fencing, concurrency checks, and atomic lease expiry/revocation audit transitions. Migration 0004 and SQLite SQL-level regression tests are source-controlled. **Migration 0004 is applied to production D1 and Worker version 11 is active.** The GitHub OIDC read-only registry probe passed; end-to-end lease transitions still require a real enrolled worker. See [lease lifecycle acceptance evidence](docs/architecture-and-acceptance.md#worker-lease-lifecycle--source-implementation-status-2026-12-22).

@@ -1,0 +1,48 @@
+name: Control Plane OIDC Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: control-plane-oidc-probe
+  cancel-in-progress: false
+
+jobs:
+  registry-read:
+    name: Read Worker Registry through GitHub OIDC
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Request short-lived GitHub OIDC token
+        shell: bash
+        env:
+          OIDC_AUDIENCE: symbiotyc-cloud-control-plane
+        run: |
+          set -euo pipefail
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}"
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"
+          response="$(curl --fail --silent --show-error \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$OIDC_AUDIENCE")"
+          token="$(printf '%s' "$response" | jq -er '.value')"
+          echo "::add-mask::$token"
+          printf '%s' "$token" > "$RUNNER_TEMP/control-plane-oidc-token"
+
+      - name: Verify OIDC access to the registry
+        shell: bash
+        env:
+          CONTROL_PLANE_URL: https://symbiotyc-cloud-control-plane.vladyslavchaplygin.workers.dev
+        run: |
+          set -euo pipefail
+          token="$(cat "$RUNNER_TEMP/control-plane-oidc-token")"
+          response="$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $token" \
+            "$CONTROL_PLANE_URL/v1/registry/workers")"
+          printf '%s' "$response" | jq -e '.ok == true and (.workers | type == "array")' >/dev/null
+          printf 'OIDC registry read passed; worker_count=%s\n' \
+            "$(printf '%s' "$response" | jq -er '.workers | length')"

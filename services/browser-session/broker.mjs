@@ -1,4 +1,7 @@
 import { verifyGitHubActionsOidc } from "../control-plane/github-oidc.mjs";
+import { BrowserSessionStore } from "./session-store.mjs";
+
+export { BrowserSessionStore };
 
 const RUNNER_REPOSITORY = "vladleopold/ci-cd";
 const RUNNER_WORKFLOW = "linux-browser-desktop.yml";

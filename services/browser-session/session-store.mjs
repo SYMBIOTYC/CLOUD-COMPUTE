@@ -95,6 +95,22 @@ export class BrowserSessionStore {
       return json({ ok: true, session: result.session });
     }
 
+    if (request.method === "POST" && action === "fail") {
+      const result = await this.storage.transaction(async txn => {
+        const key = `session:${id}`;
+        const record = await txn.get(key);
+        if (!record) return { error: "session_not_found", status: 404 };
+        if (!terminal.has(record.status)) {
+          record.status = "failed";
+          record.stoppedAt = new Date().toISOString();
+          await txn.put(key, record);
+        }
+        return { sessionId: id, status: record.status };
+      });
+      if (result.error) return json({ ok: false, error: result.error }, result.status);
+      return json({ ok: true, ...result });
+    }
+
     if (request.method === "POST" && action === "stop") {
       const result = await this.storage.transaction(async txn => {
         const key = `session:${id}`;

@@ -5,6 +5,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const terminal = new Set(["stopped", "failed"]);
+const MAX_QUEUED_SESSIONS = 5;
 
 export function validCreateRecord(input) {
   return input && typeof input === "object"
@@ -35,8 +36,11 @@ export class BrowserSessionStore {
         const existingId = await txn.get(idemKey);
         if (existingId) {
           const existing = await txn.get(`session:${existingId}`);
-          if (existing) return { record: existing, reused: true };
+          if (existing && !expired(existing)) return { record: existing, reused: true };
         }
+        const records = await txn.list({ prefix: "session:" });
+        const queued = [...records.values()].filter(record => record.status === "queued" && !expired(record));
+        if (queued.length >= MAX_QUEUED_SESSIONS) return { error: "queue_full" };
         const now = new Date().toISOString();
         const record = {
           id: body.id,
@@ -52,7 +56,24 @@ export class BrowserSessionStore {
         await txn.put(idemKey, record.id);
         return { record, reused: false };
       });
+      if (result.error) return json({ ok: false, error: result.error }, 429);
       return json({ ok: true, ...result }, result.reused ? 200 : 201);
+    }
+
+    if (request.method === "POST" && url.pathname === "/sessions/claim") {
+      const result = await this.storage.transaction(async txn => {
+        const records = await txn.list({ prefix: "session:" });
+        const queued = [...records.values()]
+          .filter(record => record.status === "queued" && !expired(record))
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+        const record = queued[0];
+        if (!record) return { session: null };
+        record.status = "starting";
+        record.claimedAt = new Date().toISOString();
+        await txn.put(`session:${record.id}`, record);
+        return { session: record };
+      });
+      return json({ ok: true, ...result });
     }
 
     const match = url.pathname.match(/^\/sessions\/([0-9a-f-]{36})(?:\/(heartbeat|stop|fail))?$/i);

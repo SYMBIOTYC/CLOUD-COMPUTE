@@ -38,3 +38,9 @@ The Worker entrypoint exports the Durable Object class. Wrangler declares the bi
 The broker is source-controlled and CI-tested but not deployed. The runner workflow is staged in the Symbiotyc Cloud compute repository; the broker dispatch target is updated in this branch but is not yet deployed or live. No existing production/staging database, KV namespace or RemoteView Worker was changed.
 
 The current runner binds x11vnc/noVNC to loopback only. It must not be exposed through a public tunnel without VNC authentication and Access protection.
+
+## Session lifetime
+
+The broker passes `session_id`, `ttl_seconds` and the store-issued absolute `expires_at` to the fixed workflow. Chromium remains open until that absolute expiry, accounting for VM startup and package installation time. The GitHub Actions job has a 360-minute hard timeout.
+
+The stop route still records a stop request only; it does not cancel the recorded Actions run. The current runner also has no authenticated remote-view transport. These gaps block public interactive sessions.

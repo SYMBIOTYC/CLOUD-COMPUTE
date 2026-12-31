@@ -3,11 +3,13 @@ main = "broker.mjs"
 compatibility_date = "2026-12-31"
 workers_dev = true
 
-[[d1_databases]]
-binding = "SESSIONS_DB"
-database_name = "symbiotyc-browser-sessions"
-database_id = "REPLACE_WITH_NEW_DEDICATED_D1_DATABASE_ID"
-migrations_dir = "migrations"
+[[durable_objects.bindings]]
+name = "SESSION_STORE"
+class_name = "BrowserSessionStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = [ "BrowserSessionStore" ]
 
 [vars]
 SESSION_GITHUB_REPOSITORY = "vladleopold/ci-cd"

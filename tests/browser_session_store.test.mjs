@@ -97,7 +97,7 @@ test("public queue rejects more than five pending sessions", async () => {
   const { store } = makeStore();
   for (let i = 1; i <= 5; i++) {
     const id = `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`;
-    const key = `7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a${String(i)}`;
+    const key = `7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a${String(i).padStart(2, "0")}`;
     const response = await store.fetch(create(id, key));
     assert.equal(response.status, 201);
   }

@@ -4,13 +4,17 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
 });
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const sha256 = /^[0-9a-f]{64}$/i;
 const terminal = new Set(["stopped", "failed"]);
 const MAX_QUEUED_SESSIONS = 5;
+const MAX_CREATES_PER_WINDOW = 5;
+const RATE_WINDOW_MS = 15 * 60 * 1000;
 
 export function validCreateRecord(input) {
   return input && typeof input === "object"
     && typeof input.id === "string" && uuid.test(input.id)
     && typeof input.idempotencyKey === "string" && uuid.test(input.idempotencyKey)
+    && typeof input.clientKey === "string" && sha256.test(input.clientKey)
     && Number.isInteger(input.ttlSeconds) && input.ttlSeconds >= 60 && input.ttlSeconds <= 3600;
 }
 
@@ -38,25 +42,39 @@ export class BrowserSessionStore {
           const existing = await txn.get(`session:${existingId}`);
           if (existing && !expired(existing)) return { record: existing, reused: true };
         }
+
+        const nowMs = Date.now();
+        const rateKey = `rate:${body.clientKey}`;
+        const rate = await txn.get(rateKey);
+        const currentRate = rate && nowMs - rate.windowStartedAt < RATE_WINDOW_MS
+          ? rate
+          : { windowStartedAt: nowMs, count: 0 };
+        if (currentRate.count >= MAX_CREATES_PER_WINDOW) {
+          return { error: "rate_limited", retryAfterSeconds: Math.ceil((currentRate.windowStartedAt + RATE_WINDOW_MS - nowMs) / 1000) };
+        }
+
         const records = await txn.list({ prefix: "session:" });
         const queued = [...records.values()].filter(record => record.status === "queued" && !expired(record));
         if (queued.length >= MAX_QUEUED_SESSIONS) return { error: "queue_full" };
-        const now = new Date().toISOString();
+
+        const now = new Date(nowMs).toISOString();
         const record = {
           id: body.id,
           status: "queued",
           createdAt: now,
-          expiresAt: new Date(Date.parse(now) + body.ttlSeconds * 1000).toISOString(),
+          expiresAt: new Date(nowMs + body.ttlSeconds * 1000).toISOString(),
           startedAt: null,
           stoppedAt: null,
           workflowRunId: null,
           lastHeartbeatAt: null,
         };
+        currentRate.count += 1;
+        await txn.put(rateKey, currentRate);
         await txn.put(`session:${record.id}`, record);
         await txn.put(idemKey, record.id);
         return { record, reused: false };
       });
-      if (result.error) return json({ ok: false, error: result.error }, 429);
+      if (result.error) return json({ ok: false, error: result.error, retryAfterSeconds: result.retryAfterSeconds }, 429);
       return json({ ok: true, ...result }, result.reused ? 200 : 201);
     }
 

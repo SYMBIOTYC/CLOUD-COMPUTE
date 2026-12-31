@@ -3,10 +3,6 @@ import { BrowserSessionStore } from "./session-store.mjs";
 
 export { BrowserSessionStore };
 
-const RUNNER_REPOSITORY = "vladleopold/ci-cd";
-const RUNNER_WORKFLOW = "linux-browser-desktop.yml";
-const RUNNER_REF = "main";
-
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: {
@@ -16,13 +12,6 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
     "referrer-policy": "no-referrer",
   },
 });
-
-export function constantTimeEqual(left, right) {
-  if (typeof left !== "string" || typeof right !== "string" || left.length !== right.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < left.length; i++) mismatch |= left.charCodeAt(i) ^ right.charCodeAt(i);
-  return mismatch === 0;
-}
 
 export function validateCreateSessionBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)
@@ -56,12 +45,6 @@ function bearer(request) {
   return value.startsWith("Bearer ") ? value.slice(7) : "";
 }
 
-function adminAuthorized(request, env) {
-  return typeof env.SESSION_API_TOKEN === "string"
-    && env.SESSION_API_TOKEN.length >= 40
-    && constantTimeEqual(bearer(request), env.SESSION_API_TOKEN);
-}
-
 async function runnerAuthorized(request, env) {
   if (!env.SESSION_OIDC_AUDIENCE || !env.SESSION_GITHUB_REPOSITORY || !env.SESSION_GITHUB_WORKFLOW_REF) return false;
   return verifyGitHubActionsOidc(bearer(request), {
@@ -88,63 +71,37 @@ async function storeRequest(env, path, method = "GET", body) {
   return response.json();
 }
 
-async function dispatchRunner(env, sessionId) {
-  if (!env.GITHUB_DISPATCH_TOKEN || env.GITHUB_DISPATCH_TOKEN.length < 20) {
-    throw new Error("runner_dispatch_not_configured");
-  }
-  const response = await fetch(
-    `https://api.github.com/repos/${RUNNER_REPOSITORY}/actions/workflows/${RUNNER_WORKFLOW}/dispatches`,
-    {
-      method: "POST",
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
-        "content-type": "application/json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "symbiotyc-browser-session-broker",
-      },
-      body: JSON.stringify({ ref: RUNNER_REF, inputs: { session_id: sessionId } }),
-    },
-  );
-  if (response.status !== 204) throw new Error(`runner_dispatch_failed_${response.status}`);
-}
-
 export async function handleBrowserSessionRequest(request, env) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/v1/browser-sessions")) return null;
   if (!env.SESSION_STORE) return json({ ok: false, error: "session_store_unavailable" }, 503);
 
+  // Public session creation uses a bounded queue and UUID capability IDs; no static bearer secret.
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions") {
-    if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     let body;
     try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const invalid = validateCreateSessionBody(body);
     if (invalid) return json({ ok: false, error: invalid }, 400);
-    if (!env.GITHUB_DISPATCH_TOKEN) return json({ ok: false, error: "runner_dispatch_not_configured" }, 503);
-
     const id = crypto.randomUUID();
     const created = await storeRequest(env, "/sessions/create", "POST", {
       id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds,
     });
-    if (!created.ok) return json({ ok: false, error: created.error || "session_store_error" }, 503);
-    if (created.reused) return json({ ok: true, session: created.record, reused: true });
+    if (!created.ok) return json({ ok: false, error: created.error || "session_store_error" }, created.status || 503);
+    return json({ ok: true, session: created.record, reused: created.reused }, created.reused ? 200 : 202);
+  }
 
-    try {
-      await dispatchRunner(env, id);
-    } catch (error) {
-      await storeRequest(env, `/sessions/${id}/fail`, "POST", {});
-      return json({ ok: false, error: error.message === "runner_dispatch_not_configured"
-        ? "runner_dispatch_not_configured" : "runner_dispatch_failed" }, 502);
-    }
-    return json({ ok: true, session: created.record, reused: false }, 202);
+  if (request.method === "POST" && url.pathname === "/v1/browser-sessions/claim") {
+    if (!await runnerAuthorized(request, env)) return json({ ok: false, error: "unauthorized_runner" }, 401);
+    const result = await storeRequest(env, "/sessions/claim", "POST", {});
+    return json(result, result.ok ? 200 : 503);
   }
 
   const match = url.pathname.match(/^\/v1\/browser-sessions\/([0-9a-f-]{36})(?:\/(heartbeat|stop))?$/i);
   if (!match) return json({ ok: false, error: "not_found" }, 404);
   const [, id, action] = match;
 
+  // The unguessable session UUID is the capability for reading/stopping that one session.
   if (request.method === "GET" && !action) {
-    if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     const result = await storeRequest(env, `/sessions/${id}`);
     return json(result, result.ok ? 200 : result.error === "session_not_found" ? 404 : 503);
   }
@@ -160,7 +117,6 @@ export async function handleBrowserSessionRequest(request, env) {
   }
 
   if (request.method === "POST" && action === "stop") {
-    if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     const result = await storeRequest(env, `/sessions/${id}/stop`, "POST", {});
     return json(result, result.ok ? 202 : result.error === "session_not_found" ? 404 : 503);
   }

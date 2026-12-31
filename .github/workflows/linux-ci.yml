@@ -50,6 +50,10 @@ jobs:
         shell: bash
         run: node --test tests/worker_registry_api.test.mjs
 
+      - name: Run browser session broker contract tests
+        shell: bash
+        run: node --test tests/browser_session_api.test.mjs
+
       - name: Write execution receipt
         shell: bash
         env:

@@ -1,13 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  constantTimeEqual,
   isSessionExpired,
   validateCreateSessionBody,
   validateHeartbeatBody,
 } from "../services/browser-session/broker.mjs";
 
-test("session creation accepts only bounded TTL and UUID idempotency key", () => {
+test("session creation accepts bounded TTL and UUID idempotency key without a bearer token", () => {
   assert.equal(validateCreateSessionBody({
     ttlSeconds: 900,
     idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
@@ -32,13 +31,7 @@ test("session heartbeat requires a bounded run id and known state", () => {
   assert.equal(validateHeartbeatBody({ runId: 123456789, state: "connected" }), "invalid_state");
 });
 
-test("constant time token comparison rejects unequal lengths and values", () => {
-  assert.equal(constantTimeEqual("a".repeat(40), "a".repeat(40)), true);
-  assert.equal(constantTimeEqual("a".repeat(40), "b".repeat(40)), false);
-  assert.equal(constantTimeEqual("short", "longer"), false);
-});
-
-test("session expiry is deterministic and fails closed for invalid timestamps", () => {
+test("session expiry fails closed for invalid timestamps", () => {
   assert.equal(isSessionExpired("2026-12-31T10:00:00.000Z", Date.parse("2026-12-31T10:00:00.000Z")), true);
   assert.equal(isSessionExpired("2026-12-31T10:01:00.000Z", Date.parse("2026-12-31T10:00:00.000Z")), false);
   assert.equal(isSessionExpired("invalid", Date.now()), true);

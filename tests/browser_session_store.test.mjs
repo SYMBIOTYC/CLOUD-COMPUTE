@@ -15,6 +15,7 @@ class MemoryStorage {
       const txn = {
         get: async key => structuredClone(draft.get(key)),
         put: async (key, value) => draft.set(key, structuredClone(value)),
+        list: async ({ prefix = "" } = {}) => new Map([...draft.entries()].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key, structuredClone(value)])),
       };
       const result = await callback(txn);
       this.data = draft;

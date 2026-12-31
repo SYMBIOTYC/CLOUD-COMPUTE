@@ -7,6 +7,15 @@ on:
         description: Broker-issued session UUID; leave blank for smoke testing
         required: false
         type: string
+      ttl_seconds:
+        description: Session TTL in seconds
+        required: false
+        default: "900"
+        type: string
+      expires_at:
+        description: Broker-issued absolute session expiry (ISO 8601)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -82,6 +91,8 @@ jobs:
 
       - name: Launch Chromium and capture evidence
         id: desktop
+        env:
+          SESSION_EXPIRES_AT: ${{ github.event.inputs.expires_at }}
         shell: bash
         run: |
           set -euo pipefail
@@ -99,6 +110,12 @@ jobs:
             await page.screenshot({ path: 'chromium-browser.png', fullPage: true });
             await page.waitForTimeout(1500);
             require('child_process').execFileSync('import', ['-display', ':99', '-window', 'root', 'linux-desktop.png']);
+            const expiry = Date.parse(process.env.SESSION_EXPIRES_AT || '');
+            if (Number.isFinite(expiry)) {
+              const remaining = Math.max(0, expiry - Date.now());
+              console.log('SESSION_REMAINING_MS=' + remaining);
+              if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+            }
             await browser.close();
           })().catch(error => { console.error(error); process.exit(1); });
           NODE

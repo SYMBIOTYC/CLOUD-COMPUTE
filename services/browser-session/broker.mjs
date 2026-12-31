@@ -3,7 +3,6 @@ import { verifyGitHubActionsOidc } from "../control-plane/github-oidc.mjs";
 const RUNNER_REPOSITORY = "vladleopold/ci-cd";
 const RUNNER_WORKFLOW = "linux-browser-desktop.yml";
 const RUNNER_REF = "main";
-const SESSION_STATES = new Set(["queued", "running", "stopping", "stopped", "failed"]);
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -70,18 +69,20 @@ async function runnerAuthorized(request, env) {
   });
 }
 
-function sessionView(row) {
-  if (!row) return null;
-  return {
-    id: row.id,
-    status: row.status,
-    createdAt: row.created_at,
-    expiresAt: row.expires_at,
-    startedAt: row.started_at,
-    stoppedAt: row.stopped_at,
-    workflowRunId: row.workflow_run_id ? Number(row.workflow_run_id) : null,
-    lastHeartbeatAt: row.last_heartbeat_at,
-  };
+function sessionStore(env) {
+  if (!env.SESSION_STORE) throw new Error("session_store_unavailable");
+  const id = env.SESSION_STORE.idFromName("browser-session-registry");
+  return env.SESSION_STORE.get(id);
+}
+
+async function storeRequest(env, path, method = "GET", body) {
+  const stub = sessionStore(env);
+  const response = await stub.fetch(new Request(`https://session-store.internal${path}`, {
+    method,
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+  return response.json();
 }
 
 async function dispatchRunner(env, sessionId) {
@@ -108,7 +109,7 @@ async function dispatchRunner(env, sessionId) {
 export async function handleBrowserSessionRequest(request, env) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/v1/browser-sessions")) return null;
-  if (!env.SESSIONS_DB) return json({ ok: false, error: "session_database_unavailable" }, 503);
+  if (!env.SESSION_STORE) return json({ ok: false, error: "session_store_unavailable" }, 503);
 
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions") {
     if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
@@ -118,31 +119,21 @@ export async function handleBrowserSessionRequest(request, env) {
     if (invalid) return json({ ok: false, error: invalid }, 400);
     if (!env.GITHUB_DISPATCH_TOKEN) return json({ ok: false, error: "runner_dispatch_not_configured" }, 503);
 
-    const existing = await env.SESSIONS_DB.prepare(
-      "SELECT * FROM browser_sessions WHERE idempotency_key=? LIMIT 1",
-    ).bind(body.idempotencyKey).first();
-    if (existing) return json({ ok: true, session: sessionView(existing), reused: true });
-
-    const now = new Date();
     const id = crypto.randomUUID();
-    const expiresAt = new Date(now.getTime() + body.ttlSeconds * 1000).toISOString();
-    await env.SESSIONS_DB.prepare(
-      "INSERT INTO browser_sessions (id,idempotency_key,status,created_at,expires_at) VALUES (?,?, 'queued', ?, ?)",
-    ).bind(id, body.idempotencyKey, now.toISOString(), expiresAt).run();
+    const created = await storeRequest(env, "/sessions/create", "POST", {
+      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds,
+    });
+    if (!created.ok) return json({ ok: false, error: created.error || "session_store_error" }, 503);
+    if (created.reused) return json({ ok: true, session: created.record, reused: true });
 
     try {
       await dispatchRunner(env, id);
     } catch (error) {
-      await env.SESSIONS_DB.prepare(
-        "UPDATE browser_sessions SET status='failed',last_error_code='dispatch_failed' WHERE id=? AND status='queued'",
-      ).bind(id).run();
+      await storeRequest(env, `/sessions/${id}/fail`, "POST", {});
       return json({ ok: false, error: error.message === "runner_dispatch_not_configured"
         ? "runner_dispatch_not_configured" : "runner_dispatch_failed" }, 502);
     }
-    const created = await env.SESSIONS_DB.prepare(
-      "SELECT * FROM browser_sessions WHERE id=? LIMIT 1",
-    ).bind(id).first();
-    return json({ ok: true, session: sessionView(created), reused: false }, 202);
+    return json({ ok: true, session: created.record, reused: false }, 202);
   }
 
   const match = url.pathname.match(/^\/v1\/browser-sessions\/([0-9a-f-]{36})(?:\/(heartbeat|stop))?$/i);
@@ -151,15 +142,8 @@ export async function handleBrowserSessionRequest(request, env) {
 
   if (request.method === "GET" && !action) {
     if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
-    const row = await env.SESSIONS_DB.prepare("SELECT * FROM browser_sessions WHERE id=? LIMIT 1").bind(id).first();
-    if (!row) return json({ ok: false, error: "session_not_found" }, 404);
-    if (row.status !== "stopped" && row.status !== "failed" && isSessionExpired(row.expires_at)) {
-      await env.SESSIONS_DB.prepare(
-        "UPDATE browser_sessions SET status='stopped',stopped_at=? WHERE id=? AND status IN ('queued','running','stopping')",
-      ).bind(new Date().toISOString(), id).run();
-      row.status = "stopped";
-    }
-    return json({ ok: true, session: sessionView(row) });
+    const result = await storeRequest(env, `/sessions/${id}`);
+    return json(result, result.ok ? 200 : result.error === "session_not_found" ? 404 : 503);
   }
 
   if (request.method === "POST" && action === "heartbeat") {
@@ -168,29 +152,14 @@ export async function handleBrowserSessionRequest(request, env) {
     try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const invalid = validateHeartbeatBody(body);
     if (invalid) return json({ ok: false, error: invalid }, 400);
-    const now = new Date().toISOString();
-    const row = await env.SESSIONS_DB.prepare("SELECT * FROM browser_sessions WHERE id=? LIMIT 1").bind(id).first();
-    if (!row) return json({ ok: false, error: "session_not_found" }, 404);
-    if (row.status === "stopped" || row.status === "failed" || isSessionExpired(row.expires_at)) {
-      return json({ ok: false, error: "session_not_active" }, 409);
-    }
-    await env.SESSIONS_DB.prepare(
-      "UPDATE browser_sessions SET status=?,workflow_run_id=?,last_heartbeat_at=?,started_at=COALESCE(started_at,?) WHERE id=?",
-    ).bind(body.state, String(body.runId), now, body.state === "running" ? now : null, id).run();
-    const updated = await env.SESSIONS_DB.prepare("SELECT * FROM browser_sessions WHERE id=? LIMIT 1").bind(id).first();
-    return json({ ok: true, session: sessionView(updated) });
+    const result = await storeRequest(env, `/sessions/${id}/heartbeat`, "POST", body);
+    return json(result, result.ok ? 200 : result.error === "session_not_found" ? 404 : result.error === "session_not_active" ? 409 : 503);
   }
 
   if (request.method === "POST" && action === "stop") {
     if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
-    const row = await env.SESSIONS_DB.prepare("SELECT * FROM browser_sessions WHERE id=? LIMIT 1").bind(id).first();
-    if (!row) return json({ ok: false, error: "session_not_found" }, 404);
-    if (row.status !== "stopped" && row.status !== "failed") {
-      await env.SESSIONS_DB.prepare(
-        "UPDATE browser_sessions SET status='stopping' WHERE id=? AND status IN ('queued','running','stopping')",
-      ).bind(id).run();
-    }
-    return json({ ok: true, sessionId: id, stopRequested: true, cancellation: "pending_runner_cancellation_integration" }, 202);
+    const result = await storeRequest(env, `/sessions/${id}/stop`, "POST", {});
+    return json(result, result.ok ? 202 : result.error === "session_not_found" ? 404 : 503);
   }
 
   return json({ ok: false, error: "method_not_allowed" }, 405);

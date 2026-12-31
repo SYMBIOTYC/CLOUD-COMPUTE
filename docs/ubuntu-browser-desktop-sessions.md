@@ -20,7 +20,7 @@ The dedicated repository `SYMBIOTYC/UBUNTU-RUNNER` has not been created. The ava
 - Xvfb display `:99`, XFCE desktop, Playwright-managed headed Chromium.
 - x11vnc/RFB on `127.0.0.1:5900`; noVNC/websockify on `127.0.0.1:6080`.
 - Screenshot and diagnostic artifacts have one-day retention.
-- Job hard limit: 360 minutes. Requested session TTL must never exceed the actual remaining Actions job lifetime.
+- Job hard limit: 360 minutes. The broker passes the absolute `expires_at` timestamp; Chromium remains open until that deadline, then the job exits. Requested session TTL must never exceed the actual remaining Actions job lifetime.
 
 This is a GitHub-hosted desktop job, not a customer-owned self-hosted runner registered into a customer's repository. A customer self-hosted-runner product requires a separate JIT registration adapter, customer-authorized GitHub App installation, and one-job runner destruction.
 

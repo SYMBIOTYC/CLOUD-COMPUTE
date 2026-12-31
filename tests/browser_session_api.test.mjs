@@ -5,6 +5,7 @@ import {
   isSessionExpired,
   validateCreateSessionBody,
   validateHeartbeatBody,
+  runnerDispatchInputs,
 } from "../services/browser-session/broker.mjs";
 
 test("session creation accepts only bounded TTL and UUID idempotency key", () => {
@@ -42,4 +43,23 @@ test("session expiry is deterministic and fails closed for invalid timestamps", 
   assert.equal(isSessionExpired("2026-12-31T10:00:00.000Z", Date.parse("2026-12-31T10:00:00.000Z")), true);
   assert.equal(isSessionExpired("2026-12-31T10:01:00.000Z", Date.parse("2026-12-31T10:00:00.000Z")), false);
   assert.equal(isSessionExpired("invalid", Date.now()), true);
+});
+
+
+test("runner dispatch includes the bounded session expiry and TTL", () => {
+  assert.deepEqual(runnerDispatchInputs(
+    "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+    900,
+    "2026-12-31T13:25:00.000Z",
+  ), {
+    session_id: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+    ttl_seconds: "900",
+    expires_at: "2026-12-31T13:25:00.000Z",
+  });
+  assert.throws(() => runnerDispatchInputs("bad-id", 900, "2026-12-31T13:25:00.000Z"));
+  assert.throws(() => runnerDispatchInputs(
+    "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+    86400,
+    "2026-12-31T13:25:00.000Z",
+  ));
 });

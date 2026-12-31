@@ -4,6 +4,7 @@ Control-plane contracts and scheduling for Symbiotyc Compute Federation.
 
 ## Execution classes
 - **Linux CI:** ephemeral GitHub-hosted Ubuntu 24.04 runners for repository checks.
+- **Ubuntu Desktop Sessions:** short-lived Ubuntu 24.04 XFCE + headed Chromium sessions dispatched through the browser-session broker. This is a GitHub-hosted desktop job, not a customer self-hosted runner.
 - **CPU workers:** separately managed compute workers with explicit capabilities, capacity, leases, isolation, and provenance.
 - **VPS:** persistent Ubuntu/Debian hosts for approved edge services. Public pull-request jobs must never run on these hosts.
 
@@ -13,9 +14,13 @@ Use least-privilege GitHub Actions permissions. Cloud access must use short-live
 This repository describes architecture and bootstrap contracts. A README or workflow does not prove that a registry, dispatcher, cloud trust, or persistent worker is deployed. Require successful run/deployment evidence before marking a phase complete.
 
 ## Documentation
+- [Architecture and acceptance](docs/architecture-and-acceptance.md)
+- [Browser Session Broker API and deployment gates](docs/browser-session-broker.md)
+- [Ubuntu Browser Desktop Sessions](docs/ubuntu-browser-desktop-sessions.md)
 
-[Architecture and acceptance](docs/architecture-and-acceptance.md)
-
+## Ubuntu Desktop Runner workflows
+- [Session workflow](.github/workflows/ubuntu-browser-desktop.yml) — manual/broker dispatch; OIDC is granted only to this workflow.
+- [PR smoke workflow](.github/workflows/ubuntu-browser-desktop-pr.yml) — no OIDC permission; validates XFCE, Chromium and loopback-only VNC/noVNC.
 
 ## Bootstrap CI status
 
@@ -24,23 +29,22 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 ## SYMBIOTYC Cloud — Documentation & Integration
 
 ### Canonical Documentation
-- [Public API Wiki](https://github.com/SYMBIOTYC/CLOUD)
+- [Public API Wiki](https://github.com/SpineAnimator/CLOUD)
 - [Public Site](https://symbiotyc.github.io/CLOUD/) — target URL; live publication not verified
 
 ### Component Documentation
 - Sector: Compute Infrastructure / Scheduler
-- [Sector Wiki] (private Cloud Wiki; access-controlled)
-- [Component Wiki] (private Cloud Wiki; access-controlled)
+- [Component implementation](https://github.com/SYMBIOTYC/CLOUD-COMPUTE)
 
 ### Ownership
-- Platform architecture: private Cloud Wiki
-- Public API contracts and catalogs: SYMBIOTYC/CLOUD
+- Platform architecture: SYMBIOTYC Cloud architecture documentation
+- Public API contracts and catalogs: SpineAnimator/CLOUD
 - Component implementation: this repository
 - Cross-project inventory and relationships: SYMBIOTYC/Ecosystem-Registry
 
 ## Browser Session Broker
 
-[API contract and deployment gates](docs/browser-session-broker.md). The broker is source-controlled and CI-tested but not deployed; its dedicated D1 database is blocked by the account's 10-database limit. Existing production databases and RemoteView namespaces are not reused.
+The broker uses a SQLite-backed Durable Object store. It is source-controlled and CI-tested but not deployed. Cloudflare D1/KV quotas are exhausted; the browser-session broker does not reuse another service's database or RemoteView namespace. See [API contract and deployment gates](docs/browser-session-broker.md).
 
 ## Worker Registry implementation
 
@@ -51,8 +55,6 @@ See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 ## Worker credentials
 
 [Migration 0002](migrations/0002_worker_credentials.sql) adds per-worker credential storage with SHA-256 hashes only, scoped JSON and one active credential per worker. OIDC-protected registration issues a 256-bit `swk_` credential once; only its SHA-256 hash is persisted, and the credential expires after 30 days. Worker-token-authenticated heartbeat updates the registry. OIDC-protected `drain` preserves heartbeat access, while `revoke` disables the worker and revokes all active credentials. No production worker credential has been issued because no real worker has yet been enrolled. The active Worker now includes the registration and heartbeat routes.
-
-
 
 ## Worker Lease Lifecycle
 

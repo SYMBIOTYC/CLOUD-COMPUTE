@@ -37,6 +37,20 @@ export function validateCreateSessionBody(body) {
   return null;
 }
 
+export function runnerDispatchInputs(sessionId, ttlSeconds, expiresAt) {
+  if (typeof sessionId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)
+      || !Number.isInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 3600
+      || typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt))) {
+    throw new Error("invalid_runner_dispatch_inputs");
+  }
+  return {
+    session_id: sessionId,
+    ttl_seconds: String(ttlSeconds),
+    expires_at: expiresAt,
+  };
+}
+
 export function validateHeartbeatBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)
       || Object.keys(body).length !== 2
@@ -88,7 +102,7 @@ async function storeRequest(env, path, method = "GET", body) {
   return response.json();
 }
 
-async function dispatchRunner(env, sessionId) {
+async function dispatchRunner(env, sessionId, ttlSeconds, expiresAt) {
   if (!env.GITHUB_DISPATCH_TOKEN || env.GITHUB_DISPATCH_TOKEN.length < 20) {
     throw new Error("runner_dispatch_not_configured");
   }
@@ -103,7 +117,7 @@ async function dispatchRunner(env, sessionId) {
         "x-github-api-version": "2022-11-28",
         "user-agent": "symbiotyc-browser-session-broker",
       },
-      body: JSON.stringify({ ref: RUNNER_REF, inputs: { session_id: sessionId } }),
+      body: JSON.stringify({ ref: RUNNER_REF, inputs: runnerDispatchInputs(sessionId, ttlSeconds, expiresAt) }),
     },
   );
   if (response.status !== 204) throw new Error(`runner_dispatch_failed_${response.status}`);
@@ -130,7 +144,7 @@ export async function handleBrowserSessionRequest(request, env) {
     if (created.reused) return json({ ok: true, session: created.record, reused: true });
 
     try {
-      await dispatchRunner(env, id);
+      await dispatchRunner(env, id, body.ttlSeconds, created.record.expiresAt);
     } catch (error) {
       await storeRequest(env, `/sessions/${id}/fail`, "POST", {});
       return json({ ok: false, error: error.message === "runner_dispatch_not_configured"

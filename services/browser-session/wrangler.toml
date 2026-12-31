@@ -1,0 +1,15 @@
+name = "symbiotyc-browser-session-broker"
+main = "broker.mjs"
+compatibility_date = "2026-12-31"
+workers_dev = true
+
+[[d1_databases]]
+binding = "SESSIONS_DB"
+database_name = "symbiotyc-browser-sessions"
+database_id = "REPLACE_WITH_NEW_DEDICATED_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+SESSION_GITHUB_REPOSITORY = "vladleopold/ci-cd"
+SESSION_GITHUB_WORKFLOW_REF = "vladleopold/ci-cd/.github/workflows/linux-browser-desktop.yml@refs/heads/main"
+SESSION_OIDC_AUDIENCE = "symbiotyc-browser-session-broker"

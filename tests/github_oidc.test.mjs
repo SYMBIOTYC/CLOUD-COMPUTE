@@ -124,3 +124,10 @@ test("rejects a GitHub immutable subject that does not match the configured repo
     nowSeconds: 1796280000,
   }), false);
 });
+
+test("accepts a correctly signed scheduled runner token", async () => {
+  const signed = await signedToken({ event_name: "schedule" });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, {
+    ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000,
+  }), true);
+});

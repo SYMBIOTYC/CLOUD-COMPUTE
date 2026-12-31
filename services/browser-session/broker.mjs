@@ -82,9 +82,12 @@ export async function handleBrowserSessionRequest(request, env) {
     try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const invalid = validateCreateSessionBody(body);
     if (invalid) return json({ ok: false, error: invalid }, 400);
+    const address = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
+    const clientKey = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
     const id = crypto.randomUUID();
     const created = await storeRequest(env, "/sessions/create", "POST", {
-      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds,
+      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds, clientKey,
     });
     if (!created.ok) return json({ ok: false, error: created.error || "session_store_error" }, created.status || 503);
     return json({ ok: true, session: created.record, reused: created.reused }, created.reused ? 200 : 202);

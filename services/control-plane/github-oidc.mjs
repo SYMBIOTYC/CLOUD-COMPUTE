@@ -72,7 +72,7 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
         || claims.repository !== repository
         || claims.ref !== ref
         || claims.workflow_ref !== workflowRef
-        || !["push", "workflow_dispatch"].includes(claims.event_name)
+        || !["push", "workflow_dispatch", "schedule"].includes(claims.event_name)
         || typeof issuedAt !== "number"
         || !Number.isFinite(issuedAt)
         || typeof expiresAt !== "number"

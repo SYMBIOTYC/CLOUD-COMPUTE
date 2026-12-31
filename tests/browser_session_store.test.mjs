@@ -31,10 +31,10 @@ function makeStore() {
   return { store: new BrowserSessionStore({ storage }), storage };
 }
 
-const create = (id, idempotencyKey) => new Request("https://store.internal/sessions/create", {
+const create = (id, idempotencyKey, clientKey = "a".repeat(64)) => new Request("https://store.internal/sessions/create", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ id, idempotencyKey, ttlSeconds: 600 }),
+  body: JSON.stringify({ id, idempotencyKey, clientKey, ttlSeconds: 600 }),
 });
 
 test("Durable Object store atomically deduplicates concurrent idempotent creates", async () => {
@@ -72,6 +72,7 @@ test("session store rejects invalid TTL and unknown routes", async () => {
     method: "POST", body: JSON.stringify({
       id: "44444444-4444-4444-8444-444444444444",
       idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a63",
+      clientKey: "a".repeat(64),
       ttlSeconds: 99999,
     }),
   }));
@@ -98,12 +99,30 @@ test("public queue rejects more than five pending sessions", async () => {
   for (let i = 1; i <= 5; i++) {
     const id = `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`;
     const key = `7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a${String(i).padStart(2, "0")}`;
-    const response = await store.fetch(create(id, key));
+    const response = await store.fetch(create(id, key, String(i).repeat(64)));
     assert.equal(response.status, 201);
   }
   const full = await store.fetch(create(
     "77777777-7777-4777-8777-777777777777",
     "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a70",
+    "f".repeat(64),
   ));
   assert.equal(full.status, 429);
+});
+
+test("public session creation is rate limited per hashed client address", async () => {
+  const { store } = makeStore();
+  const clientKey = "b".repeat(64);
+  for (let i = 1; i <= 5; i++) {
+    const id = `88888888-8888-4888-8888-${String(i).padStart(12, "0")}`;
+    const key = `9f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a${String(i).padStart(2, "0")}`;
+    assert.equal((await store.fetch(create(id, key, clientKey))).status, 201);
+  }
+  const blocked = await store.fetch(create(
+    "99999999-9999-4999-8999-999999999999",
+    "9f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a70",
+    clientKey,
+  ));
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).error, "rate_limited");
 });

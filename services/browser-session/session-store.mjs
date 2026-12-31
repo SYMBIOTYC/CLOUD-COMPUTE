@@ -55,7 +55,7 @@ export class BrowserSessionStore {
       return json({ ok: true, ...result }, result.reused ? 200 : 201);
     }
 
-    const match = url.pathname.match(/^\/sessions\/([0-9a-f-]{36})(?:\/(heartbeat|stop))?$/i);
+    const match = url.pathname.match(/^\/sessions\/([0-9a-f-]{36})(?:\/(heartbeat|stop|fail))?$/i);
     if (!match) return json({ ok: false, error: "not_found" }, 404);
     const [, id, action] = match;
 

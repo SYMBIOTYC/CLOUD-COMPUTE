@@ -77,3 +77,32 @@ test("session store rejects invalid TTL and unknown routes", async () => {
   assert.equal(invalid.status, 400);
   assert.equal((await store.fetch(new Request("https://store.internal/unknown"))).status, 404);
 });
+
+test("runner atomically claims the oldest queued session", async () => {
+  const { store } = makeStore();
+  const id = "55555555-5555-4555-8555-555555555555";
+  const key = "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a64";
+  await store.fetch(create(id, key));
+  const claim = await store.fetch(new Request("https://store.internal/sessions/claim", { method: "POST" }));
+  const result = await claim.json();
+  assert.equal(result.ok, true);
+  assert.equal(result.session.id, id);
+  assert.equal(result.session.status, "starting");
+  const second = await store.fetch(new Request("https://store.internal/sessions/claim", { method: "POST" }));
+  assert.equal((await second.json()).session, null);
+});
+
+test("public queue rejects more than five pending sessions", async () => {
+  const { store } = makeStore();
+  for (let i = 1; i <= 5; i++) {
+    const id = `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`;
+    const key = `7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a${String(i)}`;
+    const response = await store.fetch(create(id, key));
+    assert.equal(response.status, 201);
+  }
+  const full = await store.fetch(create(
+    "77777777-7777-4777-8777-777777777777",
+    "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a70",
+  ));
+  assert.equal(full.status, 429);
+});

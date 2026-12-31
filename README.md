@@ -38,6 +38,10 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 - Component implementation: this repository
 - Cross-project inventory and relationships: SYMBIOTYC/Ecosystem-Registry
 
+## Browser Session Broker
+
+[API contract and deployment gates](docs/browser-session-broker.md). The broker is source-controlled and CI-tested but not deployed; its dedicated D1 database is blocked by the account's 10-database limit. Existing production databases and RemoteView namespaces are not reused.
+
 ## Worker Registry implementation
 
 The additive D1 schema and lease lifecycle migration are deployed to the existing Cloudflare D1 control-state database. Cloudflare Access protects the Worker hostname; only registry paths are Access-bypassed and remain protected by GitHub Actions OIDC or worker credentials. Worker version 11 is active.

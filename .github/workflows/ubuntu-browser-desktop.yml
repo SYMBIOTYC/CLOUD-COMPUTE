@@ -135,9 +135,14 @@ jobs:
         env:
           SESSION_ID: ${{ github.event.inputs.session_id }}
           BROKER_URL: ${{ vars.SESSION_BROKER_URL }}
+          SESSION_EXPIRES_AT: ${{ github.event.inputs.expires_at }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -n "$SESSION_EXPIRES_AT" ]] && (( $(date -u +%s) >= $(date -u -d "$SESSION_EXPIRES_AT" +%s) )); then
+            echo "Session expiry reached; broker will mark it stopped on the next status read."
+            exit 0
+          fi
           token_json=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=symbiotyc-browser-session-broker")
           oidc_token=$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).value))' <<<"$token_json")
           jq -n --argjson runId "$GITHUB_RUN_ID" '{runId:$runId,state:"stopped"}' >/tmp/session-heartbeat.json

@@ -59,3 +59,12 @@ See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 ## Worker Lease Lifecycle
 
 The source-controlled Control Plane includes OIDC-admin-protected lease create, renew, release and read routes, generation fencing, concurrency checks, and atomic lease expiry/revocation audit transitions. Migration 0004 and SQLite SQL-level regression tests are source-controlled. **Migration 0004 is applied to production D1 and Worker version 11 is active.** The GitHub OIDC read-only registry probe passed; end-to-end lease transitions still require a real enrolled worker. See [lease lifecycle acceptance evidence](docs/architecture-and-acceptance.md#worker-lease-lifecycle--source-implementation-status-2026-12-22).
+
+
+### Latest desktop smoke evidence (2026-12-31)
+
+- [Ubuntu Browser Desktop PR Smoke #9](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53013828849) — passed all six desktop steps.
+- Artifact: `ubuntu-browser-desktop-pr-evidence`, ID `18350292036`, SHA-256 `6d5e3b834e5c7d86ea62e3cbfc1799b154f7b19661af34e696f95e101e5ffa8a`.
+- Evidence contains Chromium and desktop screenshots plus Xvfb, XFCE, x11vnc and websockify logs.
+
+This is a no-OIDC PR smoke workflow. It does not prove a live broker, OIDC heartbeat, public viewer or production tenant service.

@@ -14,3 +14,11 @@ CREATE INDEX IF NOT EXISTS idx_compute_workers_host_lease
 
 INSERT OR IGNORE INTO compute_schema_migrations(version, applied_at)
 VALUES ('0005_worker_host_heartbeat_lease', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+ALTER TABLE compute_workers ADD COLUMN pending_credential_id TEXT;
+ALTER TABLE compute_workers ADD COLUMN pending_token_hash TEXT
+    CHECK (pending_token_hash IS NULL OR (length(pending_token_hash)=64 AND pending_token_hash NOT GLOB '*[^0-9a-f]*'));
+ALTER TABLE compute_workers ADD COLUMN pending_expires_at TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_compute_workers_pending_credential_hash
+    ON compute_workers(pending_token_hash)
+    WHERE pending_token_hash IS NOT NULL;

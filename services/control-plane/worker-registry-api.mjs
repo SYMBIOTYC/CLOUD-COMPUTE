@@ -221,11 +221,16 @@ async function workerCredential(request, env) {
   const token = parseBearerToken(request.headers.get("authorization"));
   if (!token) return null;
   const tokenHash = await hashWorkerToken(token);
+  const timestamp = nowIso();
   const row = await env.STATE_DB.prepare(
-    "SELECT c.credential_id,c.token_hash,c.worker_id,c.scopes_json,w.state,w.revoked_at FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.token_hash=? AND c.revoked_at IS NULL AND c.expires_at > ? LIMIT 1"
-  ).bind(tokenHash, nowIso()).first();
-  if (!row || row.token_hash !== tokenHash || !hasWorkerScope(row.scopes_json, "heartbeat")) return null;
-  return row;
+    "SELECT c.credential_id,c.token_hash,c.worker_id,c.scopes_json,w.state,w.revoked_at,0 AS pending FROM compute_worker_credentials c JOIN compute_workers w ON w.worker_id=c.worker_id WHERE c.token_hash=? AND c.revoked_at IS NULL AND c.expires_at > ? LIMIT 1"
+  ).bind(tokenHash, timestamp).first();
+  if (row && row.token_hash === tokenHash && hasWorkerScope(row.scopes_json, "heartbeat")) return row;
+  const pending = await env.STATE_DB.prepare(
+    "SELECT w.pending_credential_id AS credential_id,w.pending_token_hash AS token_hash,w.worker_id,'{\"heartbeat\":true}' AS scopes_json,w.state,w.revoked_at,1 AS pending FROM compute_workers w WHERE w.pending_token_hash=? AND w.pending_expires_at>? AND w.state<>'revoked' AND w.revoked_at IS NULL LIMIT 1"
+  ).bind(tokenHash, timestamp).first();
+  if (!pending || pending.token_hash !== tokenHash) return null;
+  return pending;
 }
 
 export async function handleWorkerRegistryRequest(request, env) {
@@ -277,47 +282,142 @@ export async function handleWorkerRegistryRequest(request, env) {
     const timestamp = nowIso();
     const hostLeaseExpiresAt = new Date(Date.parse(timestamp) + 120_000).toISOString();
     const healthJson = JSON.stringify(parsed.body.health);
-    const results = await env.STATE_DB.batch([
-      env.STATE_DB.prepare(
-        "UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=?,host_boot_id=?,heartbeat_sequence=?,agent_version=?,health_json=?,host_lease_expires_at=? WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND heartbeat_sequence<? AND EXISTS (SELECT 1 FROM compute_worker_credentials WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>?)"
-      ).bind(timestamp, timestamp, parsed.body.bootId, parsed.body.sequence, parsed.body.agentVersion, healthJson, hostLeaseExpiresAt,
-        credential.worker_id, parsed.body.sequence, credential.credential_id, credential.worker_id, timestamp),
-      env.STATE_DB.prepare(
-        "UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND heartbeat_sequence=? AND host_boot_id=?)"
-      ).bind(timestamp, credential.credential_id, credential.worker_id, timestamp, credential.worker_id,
-        parsed.body.sequence, parsed.body.bootId),
-      env.STATE_DB.prepare(
-        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
-      ).bind(id(), credential.worker_id, "heartbeat", JSON.stringify({
-        bootId: parsed.body.bootId,
-        sequence: parsed.body.sequence,
-        agentVersion: parsed.body.agentVersion,
-        healthState: parsed.body.health.state,
-        hostLeaseExpiresAt,
-      }), timestamp),
-    ]);
-    if (results?.[0]?.meta?.changes !== 1) {
-      const current = await env.STATE_DB.prepare(
-        "SELECT state,revoked_at,heartbeat_sequence FROM compute_workers WHERE worker_id=? LIMIT 1"
-      ).bind(credential.worker_id).first();
-      if (!current || current.revoked_at || current.state === "revoked") {
+    let results;
+    if (credential.pending) {
+      results = await env.STATE_DB.batch([
+        env.STATE_DB.prepare(
+          "UPDATE compute_worker_credentials SET revoked_at=?,rotated_at=? WHERE worker_id=? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND pending_credential_id=? AND pending_token_hash=? AND pending_expires_at>? AND heartbeat_sequence<? AND state<>'revoked' AND revoked_at IS NULL)"
+        ).bind(timestamp, timestamp, credential.worker_id, credential.worker_id, credential.credential_id,
+          credential.token_hash, timestamp, parsed.body.sequence),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_credentials(credential_id,worker_id,token_hash,scopes_json,created_at,expires_at) SELECT pending_credential_id,worker_id,pending_token_hash,'{\"heartbeat\":true}',?,pending_expires_at FROM compute_workers WHERE worker_id=? AND pending_credential_id=? AND pending_token_hash=? AND pending_expires_at>? AND changes()>0"
+        ).bind(timestamp, credential.worker_id, credential.credential_id, credential.token_hash, timestamp),
+        env.STATE_DB.prepare(
+          "UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=?,host_boot_id=?,heartbeat_sequence=?,agent_version=?,health_json=?,host_lease_expires_at=?,pending_credential_id=NULL,pending_token_hash=NULL,pending_expires_at=NULL WHERE worker_id=? AND heartbeat_sequence<? AND pending_credential_id=? AND pending_token_hash=? AND EXISTS (SELECT 1 FROM compute_worker_credentials WHERE credential_id=? AND worker_id=? AND token_hash=? AND revoked_at IS NULL) AND changes()>0"
+        ).bind(timestamp, timestamp, parsed.body.bootId, parsed.body.sequence, parsed.body.agentVersion, healthJson, hostLeaseExpiresAt,
+          credential.worker_id, parsed.body.sequence, credential.credential_id, credential.token_hash,
+          credential.credential_id, credential.worker_id, credential.token_hash),
+        env.STATE_DB.prepare(
+          "UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND heartbeat_sequence=? AND host_boot_id=? AND pending_credential_id IS NULL)"
+        ).bind(timestamp, credential.credential_id, credential.worker_id, timestamp, credential.worker_id,
+          parsed.body.sequence, parsed.body.bootId),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+        ).bind(id(), credential.worker_id, "worker_credential_rotated", JSON.stringify({
+          source: "host_self_service",
+          credentialId: credential.credential_id,
+        }), timestamp),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? FROM compute_workers WHERE worker_id=? AND heartbeat_sequence=? AND host_boot_id=? AND pending_credential_id IS NULL"
+        ).bind(id(), credential.worker_id, "heartbeat", JSON.stringify({
+          bootId: parsed.body.bootId,
+          sequence: parsed.body.sequence,
+          agentVersion: parsed.body.agentVersion,
+          healthState: parsed.body.health.state,
+          hostLeaseExpiresAt,
+        }), timestamp, credential.worker_id, parsed.body.sequence, parsed.body.bootId),
+      ]);
+      if (results?.[0]?.meta?.changes !== 1 || results?.[1]?.meta?.changes !== 1 ||
+          results?.[2]?.meta?.changes !== 1 || results?.[3]?.meta?.changes !== 1) {
+        const current = await env.STATE_DB.prepare(
+          "SELECT state,revoked_at,heartbeat_sequence FROM compute_workers WHERE worker_id=? LIMIT 1"
+        ).bind(credential.worker_id).first();
+        if (!current || current.revoked_at || current.state === "revoked") {
+          return json({ ok: false, error: "unauthorized" }, 401);
+        }
+        if (Number(current.heartbeat_sequence || 0) >= parsed.body.sequence) {
+          return json({ ok: false, error: "heartbeat_sequence_conflict" }, 409);
+        }
+        return json({ ok: false, error: "credential_rotation_conflict" }, 409);
+      }
+    } else {
+      results = await env.STATE_DB.batch([
+        env.STATE_DB.prepare(
+          "UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=?,host_boot_id=?,heartbeat_sequence=?,agent_version=?,health_json=?,host_lease_expires_at=? WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND heartbeat_sequence<? AND EXISTS (SELECT 1 FROM compute_worker_credentials WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>?)"
+        ).bind(timestamp, timestamp, parsed.body.bootId, parsed.body.sequence, parsed.body.agentVersion, healthJson, hostLeaseExpiresAt,
+          credential.worker_id, parsed.body.sequence, credential.credential_id, credential.worker_id, timestamp),
+        env.STATE_DB.prepare(
+          "UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND heartbeat_sequence=? AND host_boot_id=?)"
+        ).bind(timestamp, credential.credential_id, credential.worker_id, timestamp, credential.worker_id,
+          parsed.body.sequence, parsed.body.bootId),
+        env.STATE_DB.prepare(
+          "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+        ).bind(id(), credential.worker_id, "heartbeat", JSON.stringify({
+          bootId: parsed.body.bootId,
+          sequence: parsed.body.sequence,
+          agentVersion: parsed.body.agentVersion,
+          healthState: parsed.body.health.state,
+          hostLeaseExpiresAt,
+        }), timestamp),
+      ]);
+      if (results?.[0]?.meta?.changes !== 1 || results?.[1]?.meta?.changes !== 1) {
+        const current = await env.STATE_DB.prepare(
+          "SELECT state,revoked_at,heartbeat_sequence FROM compute_workers WHERE worker_id=? LIMIT 1"
+        ).bind(credential.worker_id).first();
+        if (!current || current.revoked_at || current.state === "revoked") {
+          return json({ ok: false, error: "unauthorized" }, 401);
+        }
+        if (Number(current.heartbeat_sequence || 0) >= parsed.body.sequence) {
+          return json({ ok: false, error: "heartbeat_sequence_conflict" }, 409);
+        }
         return json({ ok: false, error: "unauthorized" }, 401);
       }
-      if (Number(current.heartbeat_sequence || 0) >= parsed.body.sequence) {
-        return json({ ok: false, error: "heartbeat_sequence_conflict" }, 409);
-      }
-      return json({ ok: false, error: "unauthorized" }, 401);
     }
-    if (results?.[1]?.meta?.changes !== 1) return json({ ok: false, error: "unauthorized" }, 401);
+
     return json({
       ok: true,
       workerId: credential.worker_id,
       heartbeatAt: timestamp,
       heartbeatSequence: parsed.body.sequence,
       hostLeaseExpiresAt,
+      credentialRotated: Boolean(credential.pending),
     });
   }
 
+
+  const credentialRotateMatch = new RegExp("^/v1/registry/workers/([^/]+)/credentials/rotate$").exec(url.pathname);
+  if (credentialRotateMatch && request.method === "POST") {
+    const credential = await workerCredential(request, env);
+    if (!credential || credential.pending || credential.state === "revoked" || credential.revoked_at) {
+      return json({ ok: false, error: "unauthorized" }, 401);
+    }
+    let workerId;
+    try { workerId = decodeURIComponent(credentialRotateMatch[1]); }
+    catch { return json({ ok: false, error: "invalid_worker_id" }, 400); }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/.test(workerId)) {
+      return json({ ok: false, error: "invalid_worker_id" }, 400);
+    }
+    if (workerId !== credential.worker_id) return json({ ok: false, error: "worker_identity_mismatch" }, 403);
+
+    const nextCredential = await generateWorkerCredential();
+    const timestamp = nowIso();
+    const nextCredentialId = id();
+    const expiresAt = new Date(Date.parse(timestamp) + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const results = await env.STATE_DB.batch([
+      env.STATE_DB.prepare(
+        "UPDATE compute_workers SET pending_credential_id=?,pending_token_hash=?,pending_expires_at=? WHERE worker_id=? AND state<>'revoked' AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM compute_worker_credentials WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>?)"
+      ).bind(nextCredentialId, nextCredential.tokenHash, expiresAt, workerId, credential.credential_id, workerId, timestamp),
+      env.STATE_DB.prepare(
+        "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
+      ).bind(id(), workerId, "worker_credential_rotation_pending", JSON.stringify({
+        source: "host_self_service",
+        previousCredentialId: credential.credential_id,
+        pendingCredentialId: nextCredentialId,
+        expiresAt,
+      }), timestamp),
+    ]);
+    if (results?.[0]?.meta?.changes !== 1) {
+      return json({ ok: false, error: "credential_rotation_conflict" }, 409);
+    }
+    return json({
+      ok: true,
+      workerId,
+      credentialId: nextCredentialId,
+      credential: nextCredential.token,
+      credentialExpiresAt: expiresAt,
+      activation: "next_successful_heartbeat",
+    });
+  }
 
   const leaseCollection = "/v1/registry/leases";
   if (url.pathname === leaseCollection && request.method === "POST") {

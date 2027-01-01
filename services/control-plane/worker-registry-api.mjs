@@ -652,9 +652,35 @@ export async function handleWorkerRegistryRequest(request, env) {
   if (url.pathname === "/v1/registry/workers" && request.method === "GET") {
     if (!await adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     const result = await env.STATE_DB.prepare(
-      "SELECT worker_id,display_name,runtime,os_arch,software_version,max_concurrency,state,last_heartbeat_at,created_at,updated_at FROM compute_workers ORDER BY created_at DESC"
+      "SELECT worker_id,display_name,runtime,os_arch,software_version,max_concurrency,state,last_heartbeat_at,created_at,updated_at,host_boot_id,heartbeat_sequence,agent_version,health_json,host_lease_expires_at FROM compute_workers ORDER BY created_at DESC"
     ).all();
-    return json({ ok: true, workers: result.results || [] });
+    const now = Date.now();
+    const workers = (result.results || []).map(worker => {
+      const expiresAt = typeof worker.host_lease_expires_at === "string"
+        ? Date.parse(worker.host_lease_expires_at)
+        : NaN;
+      const hostPresence = !Number.isFinite(expiresAt)
+        ? "NOT_SEEN"
+        : expiresAt <= now ? "EXPIRED" : "ACTIVE";
+      const health = (() => {
+        try {
+          const value = JSON.parse(worker.health_json || "{}");
+          return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+        } catch {
+          return {};
+        }
+      })();
+      const { health_json: _healthJson, ...safeWorker } = worker;
+      return {
+        ...safeWorker,
+        health,
+        hostPresence,
+        hostLeaseRemainingSeconds: hostPresence === "ACTIVE"
+          ? Math.max(0, Math.floor((expiresAt - now) / 1000))
+          : 0,
+      };
+    });
+    return json({ ok: true, workers });
   }
 
   return null;

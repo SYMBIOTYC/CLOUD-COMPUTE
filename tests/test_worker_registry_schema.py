@@ -492,8 +492,6 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
     def test_persistent_host_heartbeat_metadata_and_lease_columns_are_present(self):
@@ -509,7 +507,6 @@ if __name__ == "__main__":
             "health_json",
             "host_lease_expires_at",
         }.issubset(columns))
-        self.create_worker()
         self.db.execute(
             "UPDATE compute_workers SET host_boot_id=?,heartbeat_sequence=?,agent_version=?,health_json=?,host_lease_expires_at=? WHERE worker_id=?",
             (
@@ -556,7 +553,6 @@ if __name__ == "__main__":
         self.assertIsNotNone(index)
         self.assertIn("WHERE pending_token_hash IS NOT NULL", index[0])
 
-        self.create_worker()
         self.db.execute(
             "UPDATE compute_workers SET pending_credential_id=?,pending_token_hash=?,pending_expires_at=? WHERE worker_id=?",
             ("pending-01", "a" * 64, "2030-01-01T00:00:00Z", "worker-test-01"),
@@ -567,3 +563,6 @@ if __name__ == "__main__":
                 "UPDATE compute_workers SET pending_credential_id=?,pending_token_hash=?,pending_expires_at=? WHERE worker_id=?",
                 ("pending-02", "a" * 64, "2030-01-01T00:00:00Z", "worker-test-02"),
             )
+
+if __name__ == "__main__":
+    unittest.main()

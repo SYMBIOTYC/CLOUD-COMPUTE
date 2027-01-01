@@ -68,7 +68,7 @@ The source-controlled Control Plane includes OIDC-admin-protected lease create, 
 
 - [Organization Runner desktop smoke #53120393660](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120393660) — passed lifecycle tests, XFCE, Chromium, screenshots and loopback-only VNC/noVNC.
 - [No-OIDC PR smoke #53120393665](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120393665) — passed.
-- [Broker OIDC/CORS/create-gate check #53120545622](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120545622) — OIDC claim and security gate checks passed; desktop job was still running when the doc was updated.
+- [Broker OIDC/CORS/create-gate + desktop check #53120545622](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120545622) — full run passed: OIDC claim, CORS allow/deny, public-create-disabled gate, Chromium and loopback VNC/noVNC.
 - A first actual `schedule` event is still required before the five-minute cadence is considered operational.
 
 ### Latest desktop smoke evidence (2026-12-31)

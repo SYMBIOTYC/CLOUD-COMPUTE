@@ -18,7 +18,7 @@ Worker registration and inventory, drain, and revoke are OIDC-admin protected. H
 ## Production state
 
 As of 2027-01-01:
-- Worker version 12 is active at 100% traffic behind Cloudflare Access.
+- Worker version 13 is active at 100% traffic behind Cloudflare Access.
 - D1 migrations `0001_worker_registry` through `0005_worker_host_heartbeat_lease` are applied.
 - Production E2E [#53126100175](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53126100175) verified worker registration, a 120-second host-presence lease, monotonic heartbeat fencing, staged credential rotation and old-key revocation.
 - The E2E worker and credentials were revoked; no active real Ubuntu host or job lease is enrolled.
@@ -38,3 +38,8 @@ The Worker Registry extension merged in [PR #40](https://github.com/SYMBIOTYC/CL
 This presence lease is an admission/fencing signal only. It never instructs the Ubuntu host to stop, reboot, replace its desktop, restart user services, or tear down Cloudflare Tunnel. Existing processes and user connections continue through control-plane outage.
 
 Migration 0005 is deployed. The remaining gate is a genuine persistent Ubuntu host, its one-time credential handoff and live service/noVNC acceptance.
+
+
+## Host presence read model
+
+[PR #43](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/43) extends the OIDC-admin `GET /v1/registry/workers` response. It returns host boot ID, heartbeat sequence, agent version, parsed health, `ACTIVE` / `EXPIRED` / `NOT_SEEN` presence and remaining host-lease seconds. Raw `health_json`, credentials and token hashes are not returned. This read model is deployed in Worker v13; heartbeat and lease authority are unchanged.

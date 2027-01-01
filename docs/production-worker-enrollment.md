@@ -1,6 +1,6 @@
 # Production worker enrollment gate
 
-**Status: blocked on an authenticated target host.** The Control Plane can register a worker and return a one-time credential, but production currently has no worker, credential, capability row, lease, or lifecycle event. Do not register a synthetic worker to make acceptance appear green.
+**Status: control-plane implementation deployed; real-host enrollment remains blocked on an authenticated target host.** Production Worker Registry heartbeat metadata, the 120-second host-presence lease and credential rotation are deployed and verified with a temporary E2E worker. The test worker and its credentials were revoked after the run. No real persistent Ubuntu host is enrolled.
 
 ## Preconditions
 
@@ -42,16 +42,22 @@ After enrollment, record evidence without recording the bearer credential:
 
 Do not revoke a worker that is carrying real work just to complete a test. Use a dedicated, explicitly approved test worker for destructive lifecycle checks.
 
-## Current production snapshot
+## Current production snapshot (2027-01-01)
 
-As of 2026-12-27, the production D1 registry has zero workers, credentials, capabilities, leases, and events. This is an intentional clean state, not evidence of a completed runtime acceptance. Worker version 11 is active at 100%; migration `0004_worker_lease_lifecycle` is applied; the GitHub Actions OIDC read-only probe succeeds. Full F2 acceptance remains open until a real host completes the sequence above.
+- Cloudflare Worker version 12 is active at 100%.
+- D1 migrations `0001` through `0005_worker_host_heartbeat_lease` are applied.
+- Isolated production E2E [#53126100175](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53126100175) registered a temporary worker, verified 120-second host presence, sequence fencing and staged credential rotation, then revoked that worker and both credentials.
+- The inventory therefore contains revoked E2E audit rows but no active real host credential or job lease.
+- A genuine persistent Ubuntu host still needs secure enrollment, first heartbeat and live service/noVNC tests.
+
+Do not register a synthetic worker except through the isolated CI probe that automatically revokes it.
 
 
 ## Persistent Ubuntu host enrollment (UBUNTU-TIME)
 
 The persistent Ubuntu host path is implemented by [SYMBIOTYC/UBUNTU-TIME](https://github.com/SYMBIOTYC/UBUNTU-TIME), not by a GitHub-hosted Runner. The host agent is installed as a host-owned systemd service and uses this Registry's workerId and swk_ credential.
 
-The proposed host extension in [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40) adds:
+The deployed host extension from [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40) provides:
 - exact heartbeat schema with hostId, bootId, monotonic sequence, agentVersion and bounded health;
 - a 120-second host-presence lease independent of per-job leases;
 - admission fencing so expired hosts do not receive new job leases;
@@ -59,4 +65,4 @@ The proposed host extension in [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPU
 
 The matching agent sends heartbeats every 30 seconds and stages key renewal at day 20 of the 30-day token lifetime. Host lease expiry only affects new task admission. It must not trigger a host shutdown, service restart, desktop replacement or Tunnel teardown.
 
-**Current gate:** PR #40 is still draft/unmerged, D1 migration 0005 is not in production, and there is no real host enrolled. Keep the registry empty until a persistent Ubuntu host and secure one-time credential handoff are available. Do not treat a GitHub Actions runner as that host.
+**Current gate:** the Registry API/schema and Worker are deployed; production E2E passed. There is still no real persistent Ubuntu host enrolled. Do not treat a GitHub Actions runner as that host.

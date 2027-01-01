@@ -18,3 +18,4 @@ SESSION_GITHUB_SUBJECT = "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/hea
 SESSION_OIDC_AUDIENCE = "symbiotyc-browser-session-broker"
 SESSION_CORS_ORIGINS = "https://spineanimator.github.io,https://symbiotyc.github.io"
 SESSION_CREATE_ENABLED = "false"
+SESSION_TEST_SEED_ENABLED = "false"

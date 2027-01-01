@@ -48,7 +48,7 @@ This is a baseline abuse-control layer, not a complete identity or billing syste
 
 ## Runner behavior
 
-The Runner workflow contains the five-minute cron expression `3-58/5 * * * *` on the default branch. The repository is a public fork (`vladleopold/ci-cd`, parent `zey-win/ci-cd`); GitHub documents that scheduled workflows are disabled by default when a public repository is forked. The cron expression was changed in commit `6eafef2fa9848eb43b7cec4b5064dcb878007592` to reactivate the schedule. As of 2027-01-01 11:02 EET, no `event=schedule` run had appeared after that change. This cadence remains unproven until a real scheduled run is recorded. Manual OIDC operation and the live session lifecycle remain verified.
+The Runner workflow contains the five-minute cron expression `3-58/5 * * * *` on the default branch. The repository is a public fork (`vladleopold/ci-cd`, parent `zey-win/ci-cd`); GitHub documents that scheduled workflows are disabled by default when a public repository is forked. The cron expression was changed in commit `6eafef2fa9848eb43b7cec4b5064dcb878007592` to reactivate the schedule. After the cron reactivation commit, the workflow API reports `state=active`, but no `event=schedule` run had appeared in the latest run-history check at 2027-01-01 11:03 EET. This cadence remains unproven until a real scheduled run is recorded. Manual OIDC operation and the live session lifecycle remain verified.
 
 The runner reads the repository variable `SESSION_BROKER_URL` when present and otherwise uses the deployed endpoint `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The URL is public configuration, not a secret. No `SESSION_API_TOKEN` or `GITHUB_DISPATCH_TOKEN` is needed.
 
@@ -82,14 +82,14 @@ Runner OIDC claim and heartbeat routes remain independently available for integr
 - State: `active`; default branch: `main`; cron: `3-58/5 * * * *`.
 - The Runner repository is a public fork of `zey-win/ci-cd`. GitHub documents that scheduled workflows are disabled by default in public forks.
 - Commit [`6eafef2`](https://github.com/vladleopold/ci-cd/commit/6eafef2fa9848eb43b7cec4b5064dcb878007592) changes the cron expression while preserving the five-minute interval, which is the documented reactivation path for a deactivated schedule.
-- No `event=schedule` run was visible immediately after the change (checked through 2027-01-01 11:02 EET). Do not treat the schedule as operational until a real event appears in the Actions run history.
+- No `event=schedule` run was visible after the cron reactivation commit (latest check: 2027-01-01 11:03 EET), although the workflow API reports `state=active`. Do not treat the schedule as operational until a real event appears in the Actions run history.
 - GitHub may delay or drop scheduled runs under high load. Continue to distinguish the first successful trigger from sustained scheduling reliability.
 
 ### Control Plane OIDC probe
 
 - Workflow: `SYMBIOTYC/CLOUD-COMPUTE/.github/workflows/control-plane-oidc-probe.yml`.
 - The workflow was simplified by removing the job-level `if` and concurrency wrapper, while retaining `id-token: write` at both workflow and job levels.
-- Probe runs [`53116511969`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116511969), [`53116556784`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116556784), and [`53116575604`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116575604) passed.
+- Probe runs [`53116511969`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116511969), [`53116556784`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116556784), [`53116575604`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116575604), and [`53116668567`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116668567) passed. Run `53116668567` is the ordinary Probe execution triggered by deleting the temporary minimal diagnostic workflow.
 - A temporary minimal diagnostic workflow (`.github/workflows/control-plane-oidc-minimal-probe.yml`) independently verified that both `ACTIONS_ID_TOKEN_REQUEST_*` variables were injected and that GitHub issued a short-lived token: [run `53116575673`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116575673) passed. That temporary workflow was deleted in commit [`2576653`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/commit/25766534eef9b484709f6b79fd954998f35b633f).
 - The successful probe decoded the configured issuer, audience `symbiotyc-cloud-control-plane`, immutable repository subject, `refs/heads/main`, and exact `control-plane-oidc-probe.yml` workflow ref. The Control Plane Worker accepted the token and returned a valid registry response (`worker_count=0`).
 - The earlier missing-environment failures in runs `53114593668` and `53115354536` are no longer reproducible after the probe was simplified. This correlation does not establish the precise cause. No organization membership, organization Actions policy, or Cloudflare OIDC trust setting was changed; do not broaden the Worker trust policy as a workaround.

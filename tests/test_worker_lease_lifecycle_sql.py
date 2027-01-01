@@ -35,10 +35,11 @@ class WorkerLeaseLifecycleSqlTests(unittest.TestCase):
     def create_worker(self, worker_id="runner-01", max_concurrency=2):
         self.db.execute(
             "INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,"
-            "max_concurrency,state,labels_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "max_concurrency,state,labels_json,created_at,updated_at,host_lease_expires_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (worker_id, "Lease SQL test", "node", "linux-x64", "0.1.0",
              max_concurrency, "ready", "{}", "2026-12-22T06:00:00.000Z",
-             "2026-12-22T06:00:00.000Z"),
+             "2026-12-22T06:00:00.000Z", "2099-01-01T00:00:00.000Z"),
         )
         self.db.commit()
 
@@ -80,7 +81,7 @@ class WorkerLeaseLifecycleSqlTests(unittest.TestCase):
             self.db.execute(expire_events, ("expire-sweep-1", timestamp, "expire-sweep-1"))
             inserted = self.db.execute(
                 create_lease,
-                ("lease-001", job_id, job_id, timestamp, expires, worker_id, timestamp, job_id),
+                ("lease-001", job_id, job_id, timestamp, expires, worker_id, timestamp, timestamp, job_id),
             )
             self.assertEqual(inserted.rowcount, 1)
             self.db.execute(create_event, ("event-create-001", timestamp, "lease-001"))
@@ -96,7 +97,7 @@ class WorkerLeaseLifecycleSqlTests(unittest.TestCase):
         with self.db:
             duplicate = self.db.execute(
                 create_lease,
-                ("lease-duplicate", job_id, job_id, timestamp, expires, worker_id, timestamp, job_id),
+                ("lease-duplicate", job_id, job_id, timestamp, expires, worker_id, timestamp, timestamp, job_id),
             )
             self.assertEqual(duplicate.rowcount, 0)
             self.db.execute(create_event, ("event-duplicate", timestamp, "lease-duplicate"))
@@ -111,7 +112,7 @@ class WorkerLeaseLifecycleSqlTests(unittest.TestCase):
         with self.db:
             at_capacity = self.db.execute(
                 create_lease,
-                ("lease-capacity", "job-002", "job-002", timestamp, expires, worker_id, timestamp, "job-002"),
+                ("lease-capacity", "job-002", "job-002", timestamp, expires, worker_id, timestamp, timestamp, "job-002"),
             )
             self.assertEqual(at_capacity.rowcount, 0)
             self.db.execute(create_event, ("event-capacity", timestamp, "lease-capacity"))
@@ -139,7 +140,7 @@ class WorkerLeaseLifecycleSqlTests(unittest.TestCase):
         with self.db:
             reassigned = self.db.execute(
                 create_lease,
-                ("lease-002", job_id, job_id, released_at, expires, worker_id, released_at, job_id),
+                ("lease-002", job_id, job_id, released_at, expires, worker_id, released_at, released_at, job_id),
             )
             self.assertEqual(reassigned.rowcount, 1)
             self.db.execute(create_event, ("event-create-002", released_at, "lease-002"))

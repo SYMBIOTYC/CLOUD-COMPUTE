@@ -54,6 +54,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
             "0002_worker_credentials",
             "0003_worker_credential_expiry",
             "0004_worker_lease_lifecycle",
+            "0005_worker_host_heartbeat_lease",
         })
         columns = {row[1] for row in self.db.execute(
             "PRAGMA table_info(compute_worker_credentials)"
@@ -384,7 +385,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.execute("PRAGMA foreign_keys = ON")
         try:
-            for migration_sql in self.sql[:-1]:
+            for migration_sql in self.sql[:3]:
                 db.executescript(migration_sql)
             db.execute(
                 "INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,"
@@ -400,7 +401,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
                  "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"),
             )
             db.commit()
-            db.executescript(self.sql[-1])
+            db.executescript(self.sql[3])
             row = db.execute(
                 "SELECT lease_id,worker_id,job_id,status,generation,issued_at,expires_at "
                 "FROM compute_worker_leases WHERE lease_id='lease-preserve'"
@@ -419,7 +420,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.execute("PRAGMA foreign_keys = ON")
         try:
-            for migration_sql in self.sql[:-1]:
+            for migration_sql in self.sql[:3]:
                 db.executescript(migration_sql)
             for worker_id in ("worker-dup-01", "worker-dup-02"):
                 db.execute(
@@ -437,7 +438,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
                 )
             db.commit()
             with self.assertRaises(sqlite3.IntegrityError):
-                db.executescript(self.sql[-1])
+                db.executescript(self.sql[3])
             columns = {row[1] for row in db.execute(
                 "PRAGMA table_info(compute_worker_leases)"
             ).fetchall()}
@@ -490,6 +491,80 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
             {"transition-a", "transition-b"},
         )
 
+
+
+
+    def test_persistent_host_heartbeat_metadata_and_lease_columns_are_present(self):
+        self.create_worker()
+        columns = {
+            row[1] for row in self.db.execute(
+                "PRAGMA table_info(compute_workers)"
+            ).fetchall()
+        }
+        self.assertTrue({
+            "host_boot_id",
+            "heartbeat_sequence",
+            "agent_version",
+            "health_json",
+            "host_lease_expires_at",
+        }.issubset(columns))
+        self.db.execute(
+            "UPDATE compute_workers SET host_boot_id=?,heartbeat_sequence=?,agent_version=?,health_json=?,host_lease_expires_at=? WHERE worker_id=?",
+            (
+                "7e9c2f20-ecdd-4ec4-84f4-19981ea31111",
+                1,
+                "0.1.0",
+                '{"state":"healthy","load1m":0.25}',
+                "2030-01-01T00:02:00Z",
+                "worker-test-01",
+            ),
+        )
+        row = self.db.execute(
+            "SELECT heartbeat_sequence,agent_version,json_extract(health_json,'$.state'),host_lease_expires_at FROM compute_workers WHERE worker_id=?",
+            ("worker-test-01",),
+        ).fetchone()
+        self.assertEqual(row, (1, "0.1.0", "healthy", "2030-01-01T00:02:00Z"))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "UPDATE compute_workers SET health_json='[]' WHERE worker_id=?",
+                ("worker-test-01",),
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "UPDATE compute_workers SET heartbeat_sequence=-1 WHERE worker_id=?",
+                ("worker-test-01",),
+            )
+
+
+    def test_pending_worker_credential_rotation_columns_are_private_and_unique(self):
+        self.create_worker()
+        columns = {
+            row[1] for row in self.db.execute(
+                "PRAGMA table_info(compute_workers)"
+            ).fetchall()
+        }
+        self.assertTrue({
+            "pending_credential_id",
+            "pending_token_hash",
+            "pending_expires_at",
+        }.issubset(columns))
+        index = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' "
+            "AND name='idx_compute_workers_pending_credential_hash'"
+        ).fetchone()
+        self.assertIsNotNone(index)
+        self.assertIn("WHERE pending_token_hash IS NOT NULL", index[0])
+
+        self.db.execute(
+            "UPDATE compute_workers SET pending_credential_id=?,pending_token_hash=?,pending_expires_at=? WHERE worker_id=?",
+            ("pending-01", "a" * 64, "2030-01-01T00:00:00Z", "worker-test-01"),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.create_worker("worker-test-02")
+            self.db.execute(
+                "UPDATE compute_workers SET pending_credential_id=?,pending_token_hash=?,pending_expires_at=? WHERE worker_id=?",
+                ("pending-02", "a" * 64, "2030-01-01T00:00:00Z", "worker-test-02"),
+            )
 
 if __name__ == "__main__":
     unittest.main()

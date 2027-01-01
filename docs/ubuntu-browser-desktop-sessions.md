@@ -84,3 +84,19 @@ Production viewing requires an authenticated outbound transport and an Access-pr
 - [ ] Website create → launch → view → stop/expiry E2E test passes.
 
 A passing repository CI run is not evidence of a deployed public viewer, a tenant-safe public service or available capacity.
+
+
+## Persistent Ubuntu host is a separate lifecycle
+
+This page describes only short-lived GitHub-hosted Browser Session Broker jobs. It is not the lifecycle contract for a user's persistent Ubuntu server.
+
+Persistent Ubuntu servers/desktops use [SYMBIOTYC/UBUNTU-TIME](https://github.com/SYMBIOTYC/UBUNTU-TIME) and the Cloud-Compute Worker Registry. The architecture is recorded in [UBUNTU-TIME Session Continuity](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/feature/ubuntu-time-host-agent/docs/session-continuity-architecture.md).
+
+Important separation:
+- Browser Session Broker claims and starts an ephemeral desktop job on GitHub-hosted ubuntu-24.04. A job ends and its VM is discarded.
+- UBUNTU-TIME runs as a systemd service on a separately provisioned persistent Ubuntu host.
+- UBUNTU-RUNNER remains disposable. Replacing it must not restart the host's desktop, browser, APIs, databases, containers, integrations or Cloudflare Tunnel.
+- The host sends a 30-second heartbeat to Worker Registry. The proposed 120-second host-presence lease controls new compute admission only; it never shuts down or replaces the host.
+- Host credential rotation is staged using the active worker credential and promoted by the next successful heartbeat.
+
+Worker Registry support is being implemented in [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40). It is not merged/deployed; do not provision or describe a persistent host as live until the migration, Worker deployment, secure host enrollment, Tunnel and noVNC E2E have passed.

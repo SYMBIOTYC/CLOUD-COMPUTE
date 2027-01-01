@@ -252,7 +252,21 @@ test("requires GitHub OIDC authorization for lifecycle mutations", async () => {
 
 import { hashWorkerToken } from "../services/worker-registry/auth.mjs";
 
-async function withHeartbeatRequest(batchChanges) {
+const validHostHeartbeat = {
+  hostId: "runner-01",
+  bootId: "7e9c2f20-ecdd-4ec4-84f4-19981ea31111",
+  sequence: 1,
+  agentVersion: "0.1.0",
+  health: {
+    state: "healthy",
+    load1m: 0.25,
+    memoryTotalBytes: 1024,
+    memoryAvailableBytes: 512,
+    uptimeSeconds: 123,
+  },
+};
+
+async function withHeartbeatRequest(batchChanges, body = validHostHeartbeat, currentWorker = null) {
   const token = "swk_" + "A".repeat(43);
   const tokenHash = await hashWorkerToken(token);
   const calls = [];
@@ -270,6 +284,11 @@ async function withHeartbeatRequest(batchChanges) {
               state: "ready", revoked_at: null,
             };
           }
+          if (sql.includes("FROM compute_workers")) {
+            return currentWorker || (batchChanges[0] === 0
+              ? { state: "revoked", revoked_at: "2027-01-01T12:00:00.000Z", heartbeat_sequence: 0 }
+              : { state: "ready", revoked_at: null, heartbeat_sequence: 0 });
+          }
           return null;
         },
       };
@@ -283,7 +302,9 @@ async function withHeartbeatRequest(batchChanges) {
   };
   const response = await handleWorkerRegistryRequest(
     new Request("https://control.example/v1/registry/heartbeat", {
-      method: "POST", headers: { authorization: "Bearer " + token },
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify(body),
     }),
     { STATE_DB: db },
   );
@@ -429,7 +450,10 @@ test("creates a lease only through guarded worker capacity and job uniqueness ch
     released_at: null, expired_at: null, revoked_at: null,
   };
   const db = leaseLifecycleDb({
-    worker: { worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null },
+    worker: {
+      worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null,
+      host_lease_expires_at: "2099-01-01T00:00:00.000Z",
+    },
     lease,
     changes: [0, 0, 1, 1],
   });
@@ -554,4 +578,223 @@ test("releases an active lease with one guarded transition and one event", async
   assert.equal((await response.json()).lease.status, "released");
   assert.match(db.calls[0].sql, /status='released'/);
   assert.equal(db.calls[1].args[2], "lease_released");
+});
+
+
+import { validateWorkerHeartbeat } from "../services/control-plane/worker-registry-api.mjs";
+
+test("accepts a valid persistent host heartbeat bound to the credential worker identity", () => {
+  assert.equal(validateWorkerHeartbeat(validHostHeartbeat, "runner-01"), null);
+});
+
+test("rejects a heartbeat that tries to claim another host identity", () => {
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, hostId: "other-host" }, "runner-01"),
+    "host_identity_mismatch");
+});
+
+test("rejects missing, duplicate, or invalid host heartbeat fields", () => {
+  assert.equal(validateWorkerHeartbeat(null, "runner-01"), "invalid_body");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, extra: "x" }, "runner-01"), "invalid_body");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, sequence: 0 }, "runner-01"), "invalid_sequence");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, bootId: "bad" }, "runner-01"), "invalid_boot_id");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, agentVersion: "latest" }, "runner-01"), "invalid_agent_version");
+});
+
+test("rejects unsafe or inconsistent health metrics", () => {
+  assert.equal(validateWorkerHeartbeat({
+    ...validHostHeartbeat,
+    health: { ...validHostHeartbeat.health, memoryAvailableBytes: 2048 },
+  }, "runner-01"), "invalid_health");
+  assert.equal(validateWorkerHeartbeat({
+    ...validHostHeartbeat,
+    health: { ...validHostHeartbeat.health, unexpected: true },
+  }, "runner-01"), "invalid_health");
+  assert.equal(validateWorkerHeartbeat({
+    ...validHostHeartbeat,
+    health: { ...validHostHeartbeat.health, load1m: -1 },
+  }, "runner-01"), "invalid_health");
+});
+
+test("heartbeat database update is monotonic and records the host lease expiry", async () => {
+  const { response, db } = await withHeartbeatRequest([1, 1, 1]);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.workerId, "runner-01");
+  assert.equal(body.heartbeatSequence, 1);
+  assert.equal(typeof body.heartbeatAt, "string");
+  assert.equal(typeof body.hostLeaseExpiresAt, "string");
+  assert.match(db.calls[0].sql, /heartbeat_sequence</);
+  assert.match(db.calls[0].sql, /host_lease_expires_at/);
+  assert.match(db.calls[0].sql, /heartbeat_sequence</);
+  assert.match(db.calls[0].sql, /host_lease_expires_at/);
+});
+
+
+test("rejects a stale host heartbeat sequence without reviving its lease", async () => {
+  const { response, db } = await withHeartbeatRequest(
+    [0, 0, 0],
+    { ...validHostHeartbeat, sequence: 1 },
+    { state: "ready", revoked_at: null, heartbeat_sequence: 1 },
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "heartbeat_sequence_conflict" });
+  assert.equal(db.calls.length, 3);
+});
+
+test("an expired host-presence lease cannot receive a new compute job lease", async () => {
+  const worker = {
+    worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null,
+    host_lease_expires_at: "2020-01-01T00:00:00.000Z",
+  };
+  const db = leaseLifecycleDb({ worker, changes: [0, 0, 0, 0] });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workerId: "runner-01", jobId: "job-stale-host", ttlSeconds: 300 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "worker_heartbeat_expired" });
+});
+
+
+async function withHostWorkerRequest({ path, token, body, activeCredential, pendingCredential, batchChanges = [] }) {
+  const tokenHash = await hashWorkerToken(token);
+  const calls = [];
+  const db = {
+    calls,
+    prepare(sql) {
+      return {
+        sql, args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          if (sql.includes("FROM compute_worker_credentials c JOIN compute_workers")) {
+            if (activeCredential && activeCredential.token_hash === tokenHash) return activeCredential;
+            return null;
+          }
+          if (sql.includes("FROM compute_workers w WHERE w.pending_token_hash")) {
+            if (pendingCredential && pendingCredential.token_hash === tokenHash) return pendingCredential;
+            return null;
+          }
+          if (sql.includes("FROM compute_workers WHERE worker_id=?")) {
+            return {
+              worker_id: "runner-01", state: "ready", revoked_at: null,
+              heartbeat_sequence: 1, host_lease_expires_at: "2099-01-01T00:00:00.000Z",
+            };
+          }
+          return null;
+        },
+      };
+    },
+    async batch(statements) {
+      calls.push(...statements.map(statement => ({ sql: statement.sql, args: statement.args })));
+      return statements.map((statement, index) => ({
+        success: true, meta: { changes: batchChanges[index] ?? 1 },
+      }));
+    },
+  };
+  const response = await handleWorkerRegistryRequest(
+    new Request("https://control.example" + path, {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    { STATE_DB: db },
+  );
+  return { response, db };
+}
+
+test("host can stage a replacement credential without revoking its active credential", async () => {
+  const oldToken = "swk_" + "A".repeat(43);
+  const oldHash = await hashWorkerToken(oldToken);
+  const { response, db } = await withHostWorkerRequest({
+    path: "/v1/registry/workers/runner-01/credentials/rotate",
+    token: oldToken,
+    activeCredential: {
+      credential_id: "credential-active-01",
+      token_hash: oldHash,
+      worker_id: "runner-01",
+      scopes_json: '{"heartbeat":true}',
+      state: "ready",
+      revoked_at: null,
+      pending: 0,
+    },
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.workerId, "runner-01");
+  assert.equal(body.activation, "next_successful_heartbeat");
+  assert.match(body.credential, /^swk_[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(body.credential, oldToken);
+  assert.equal(db.calls.length, 2);
+  assert.match(db.calls[0].sql, /SET pending_credential_id=\?,pending_token_hash=\?,pending_expires_at=\?/);
+  assert.match(db.calls[0].sql, /EXISTS \(SELECT 1 FROM compute_worker_credentials/);
+  assert.match(db.calls[1].sql, /INSERT INTO compute_worker_events/);
+  assert.equal(db.calls[1].args[2], "worker_credential_rotation_pending");
+  assert.doesNotMatch(db.calls[0].sql, /SET revoked_at/);
+});
+
+test("new pending credential is promoted only after its first valid heartbeat", async () => {
+  const pendingToken = "swk_" + "B".repeat(43);
+  const pendingHash = await hashWorkerToken(pendingToken);
+  const { response, db } = await withHostWorkerRequest({
+    path: "/v1/registry/heartbeat",
+    token: pendingToken,
+    body: { ...validHostHeartbeat, sequence: 2 },
+    pendingCredential: {
+      credential_id: "credential-pending-02",
+      token_hash: pendingHash,
+      worker_id: "runner-01",
+      scopes_json: '{"heartbeat":true}',
+      state: "ready",
+      revoked_at: null,
+      pending: 1,
+    },
+    batchChanges: [1, 1, 1, 1, 1, 1],
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.workerId, "runner-01");
+  assert.equal(body.heartbeatSequence, 2);
+  assert.equal(body.credentialRotated, true);
+  assert.equal(db.calls.length, 6);
+  assert.match(db.calls[0].sql, /UPDATE compute_worker_credentials SET revoked_at/);
+  assert.match(db.calls[1].sql, /INSERT INTO compute_worker_credentials/);
+  assert.match(db.calls[1].sql, /pending_token_hash/);
+  assert.match(db.calls[2].sql, /pending_credential_id=NULL/);
+  assert.match(db.calls[3].sql, /UPDATE compute_worker_credentials SET last_used_at/);
+  assert.match(db.calls[4].sql, /INSERT INTO compute_worker_events/);
+  assert.equal(db.calls[4].args[2], "worker_credential_rotated");
+  assert.match(db.calls[5].sql, /heartbeat/);
+});
+
+test("a failed pending-token activation does not return successful rotation", async () => {
+  const pendingToken = "swk_" + "C".repeat(43);
+  const pendingHash = await hashWorkerToken(pendingToken);
+  const { response, db } = await withHostWorkerRequest({
+    path: "/v1/registry/heartbeat",
+    token: pendingToken,
+    body: { ...validHostHeartbeat, sequence: 2 },
+    pendingCredential: {
+      credential_id: "credential-pending-03",
+      token_hash: pendingHash,
+      worker_id: "runner-01",
+      scopes_json: '{"heartbeat":true}',
+      state: "ready",
+      revoked_at: null,
+      pending: 1,
+    },
+    batchChanges: [0, 0, 0, 0, 0, 0],
+  });
+
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "credential_rotation_conflict" });
+  assert.equal(db.calls.length, 6);
 });

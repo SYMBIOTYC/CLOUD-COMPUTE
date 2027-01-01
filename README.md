@@ -78,3 +78,19 @@ The source-controlled Control Plane includes OIDC-admin-protected lease create, 
 - Evidence contains Chromium and desktop screenshots plus Xvfb, XFCE, x11vnc and websockify logs.
 
 This is a no-OIDC PR smoke workflow. It does not prove a live broker, OIDC heartbeat, public viewer or production tenant service.
+
+
+## Persistent Ubuntu host continuity (UBUNTU-TIME)
+
+The five-minute Browser Session Broker workflow above is an **ephemeral disposable desktop job**. It must not be treated as a user's persistent Ubuntu server or as the host for user integrations.
+
+Persistent Ubuntu hosts use the separate [SYMBIOTYC/UBUNTU-TIME](https://github.com/SYMBIOTYC/UBUNTU-TIME) agent and the Cloud-Compute Worker Registry:
+- Host heartbeat every 30 seconds; host-presence lease TTL 120 seconds.
+- Host ID, boot ID and monotonic sequence are tied to the enrolled Worker Registry identity.
+- The host agent rotates its own 30-day Worker credential at 20 days, staging a replacement and activating it on the next successful heartbeat.
+- Host lease expiry blocks new compute assignments only. It does not stop the Ubuntu OS, desktop, browser, user services or integrations.
+- GitHub-hosted Runner A/B/C rotation is independent of the persistent host and must not change its host ID, disks, processes, Tunnel or user connections.
+
+The additive Worker Registry API/schema for this contract is under review in [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40). It is a draft and has not been deployed. Production D1 migration 0005 and Worker rollout remain gated on CI/review and an authenticated real-host enrollment target. See the [UBUNTU-TIME continuity architecture](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/feature/ubuntu-time-host-agent/docs/session-continuity-architecture.md).
+
+Do not reuse the ephemeral Browser Session Broker, the Windows GROUP lease contract, or the disposable Runner's OIDC identity for the host agent.

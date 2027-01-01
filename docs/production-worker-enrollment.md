@@ -44,9 +44,10 @@ Do not revoke a worker that is carrying real work just to complete a test. Use a
 
 ## Current production snapshot (2027-01-01)
 
-- Cloudflare Worker version 12 is active at 100%.
+- Cloudflare Worker version 13 is active at 100%.
 - D1 migrations `0001` through `0005_worker_host_heartbeat_lease` are applied.
-- Isolated production E2E [#53126100175](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53126100175) registered a temporary worker, verified 120-second host presence, sequence fencing and staged credential rotation, then revoked that worker and both credentials.
+- Isolated production E2E [#53126100175](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53126100175) registered temporary workers, verified 120-second host presence, sequence fencing and staged credential rotation, then revoked all probe workers and credentials.
+- Worker v13 adds the OIDC-admin inventory read model with ACTIVE/EXPIRED/NOT_SEEN, remaining TTL, boot ID, sequence, agent version and health; credentials and hashes are redacted.
 - The inventory therefore contains revoked E2E audit rows but no active real host credential or job lease.
 - A genuine persistent Ubuntu host still needs secure enrollment, first heartbeat and live service/noVNC tests.
 

@@ -53,6 +53,11 @@ export function validateCreateSessionBody(body) {
   return null;
 }
 
+export function sessionCreateFailureStatus(result) {
+  if (result?.error === "queue_full" || result?.error === "rate_limited") return 429;
+  return Number.isInteger(result?.status) ? result.status : 503;
+}
+
 export function validateHeartbeatBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)
       || Object.keys(body).length !== 2
@@ -116,7 +121,14 @@ export async function handleBrowserSessionRequest(request, env) {
     const created = await storeRequest(env, "/sessions/create", "POST", {
       id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds, clientKey,
     });
-    if (!created.ok) return json({ ok: false, error: created.error || "session_store_error" }, created.status || 503);
+    if (!created.ok) {
+      const status = sessionCreateFailureStatus(created);
+      const response = json({ ok: false, error: created.error || "session_store_error", retryAfterSeconds: created.retryAfterSeconds }, status);
+      if (status === 429 && Number.isInteger(created.retryAfterSeconds)) {
+        response.headers.set("retry-after", String(created.retryAfterSeconds));
+      }
+      return response;
+    }
     return json({ ok: true, session: created.record, reused: created.reused }, created.reused ? 200 : 202);
   }
 

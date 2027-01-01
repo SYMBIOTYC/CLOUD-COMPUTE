@@ -110,6 +110,9 @@ export async function handleBrowserSessionRequest(request, env) {
 
   // Public session creation uses a bounded queue and UUID capability IDs; no static bearer secret.
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions") {
+    if (env.SESSION_CREATE_ENABLED !== "true") {
+      return json({ ok: false, error: "session_creation_disabled" }, 503);
+    }
     let body;
     try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const invalid = validateCreateSessionBody(body);

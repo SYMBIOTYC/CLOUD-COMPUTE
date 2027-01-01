@@ -82,7 +82,8 @@ Runner OIDC claim and heartbeat routes remain independently available for integr
 - State: `active`; default branch: `main`; cron: `3-58/5 * * * *`.
 - The Runner repository is a public fork of `zey-win/ci-cd`. GitHub documents that scheduled workflows are disabled by default in public forks.
 - Commit [`6eafef2`](https://github.com/vladleopold/ci-cd/commit/6eafef2fa9848eb43b7cec4b5064dcb878007592) changes the cron expression while preserving the five-minute interval, which is the documented reactivation path for a deactivated schedule.
-- No `event=schedule` run was visible after the cron reactivation commit (latest check: 2027-01-01 11:03 EET), although the workflow API reports `state=active`. Do not treat the schedule as operational until a real event appears in the Actions run history.
+- No `event=schedule` run was visible after the cron reactivation commit (latest check: 2027-01-01 11:08 EET), although the workflow API reports `state=active`. Do not treat the schedule as operational until a real event appears in the Actions run history.
+- A temporary no-OIDC comparison probe was added to the non-fork `SYMBIOTYC/CLOUD-COMPUTE` repository with the same cron. Its `push` run passed ([run `53117100300`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53117100300)), but no `schedule` event appeared by 12 seconds after its first expected slot (`09:08 UTC`). The temporary workflow was deleted in commit `02aa9cdc019dbcdf5114634b7177b7e1acff6998`. This one-slot comparison is inconclusive because GitHub may delay or drop scheduled runs; it shows that a non-fork repository also did not produce an immediate event in that slot.
 - GitHub may delay or drop scheduled runs under high load. Continue to distinguish the first successful trigger from sustained scheduling reliability.
 
 ### Control Plane OIDC probe

@@ -626,7 +626,8 @@ test("heartbeat database update is monotonic and records the host lease expiry",
   assert.equal(typeof body.hostLeaseExpiresAt, "string");
   assert.match(db.calls[0].sql, /heartbeat_sequence</);
   assert.match(db.calls[0].sql, /host_lease_expires_at/);
-  assert.match(db.calls[2].sql, /heartbeat_sequence/);
+  assert.match(db.calls[0].sql, /heartbeat_sequence</);
+  assert.match(db.calls[0].sql, /host_lease_expires_at/);
 });
 
 

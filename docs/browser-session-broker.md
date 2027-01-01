@@ -48,7 +48,7 @@ This is a baseline abuse-control layer, not a complete identity or billing syste
 
 ## Runner behavior
 
-The Runner workflow contains the five-minute cron expression `2-57/5 * * * *` and is enabled on the repository's default branch. This is the intended queue-polling schedule, not yet a proven operational cadence: as of 2027-01-01 10:58 EET, the workflow run history contained no `event=schedule` run after the workflow resync and temporary schedule probe. Do not promise a five-minute queue wait until an actual scheduled run is observed. Manual `workflow_dispatch` OIDC operation is verified.
+The Runner workflow contains the five-minute cron expression `3-58/5 * * * *` on the default branch. The repository is a public fork (`vladleopold/ci-cd`, parent `zey-win/ci-cd`); GitHub documents that scheduled workflows are disabled by default when a public repository is forked. The cron expression was changed in commit `6eafef2fa9848eb43b7cec4b5064dcb878007592` to reactivate the schedule. As of 2027-01-01 11:02 EET, no `event=schedule` run had appeared after that change. This cadence remains unproven until a real scheduled run is recorded. Manual OIDC operation and the live session lifecycle remain verified.
 
 The runner reads the repository variable `SESSION_BROKER_URL` when present and otherwise uses the deployed endpoint `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The URL is public configuration, not a secret. No `SESSION_API_TOKEN` or `GITHUB_DISPATCH_TOKEN` is needed.
 
@@ -74,23 +74,23 @@ The separate test-seed route is also fail-closed. `SESSION_TEST_SEED_ENABLED` de
 
 Runner OIDC claim and heartbeat routes remain independently available for integration verification while public creation is disabled.
 
-## Outstanding GitHub Actions blockers
+## GitHub Actions verification
 
 ### Scheduled trigger
 
 - Workflow: `vladleopold/ci-cd/.github/workflows/linux-browser-desktop.yml`
-- State: `active`; default branch: `main`; cron: `2-57/5 * * * *`.
-- The workflow was disabled and re-enabled once to resynchronize it, and a temporary schedule probe with the same cadence was tested and then removed.
-- No `schedule` event has been observed in the main workflow or the temporary probe. The latest checked run history had no schedule event through the expected 08:57 UTC slot on 2027-01-01.
-- GitHub documents that scheduled workflows can be delayed or dropped during periods of high load. This remains a GitHub scheduling blocker, not a Broker/API failure.
+- State: `active`; default branch: `main`; cron: `3-58/5 * * * *`.
+- The Runner repository is a public fork of `zey-win/ci-cd`. GitHub documents that scheduled workflows are disabled by default in public forks.
+- Commit [`6eafef2`](https://github.com/vladleopold/ci-cd/commit/6eafef2fa9848eb43b7cec4b5064dcb878007592) changes the cron expression while preserving the five-minute interval, which is the documented reactivation path for a deactivated schedule.
+- No `event=schedule` run was visible immediately after the change (checked through 2027-01-01 11:02 EET). Do not treat the schedule as operational until a real event appears in the Actions run history.
+- GitHub may delay or drop scheduled runs under high load. Continue to distinguish the first successful trigger from sustained scheduling reliability.
 
-### Separate Control Plane OIDC probe
+### Control Plane OIDC probe
 
-- Workflow: `SYMBIOTYC/CLOUD-COMPUTE/.github/workflows/control-plane-oidc-probe.yml`
-- Both workflow-level and job-level permissions contain `id-token: write` and `contents: read`.
-- Runs [53114593668](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53114593668) and [53115354536](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53115354536) fail at `Request short-lived GitHub OIDC token` because `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` are absent. The step fails before issuing any request to the Control Plane Worker.
-- The workflow file at the latest run's commit was re-read and contains the expected permissions. The same generic `GITHUB_TOKEN Permissions` log summary is also present in the successful personal Runner job, so that summary is not evidence of the root cause.
-- The linked GitHub identity has admin collaborator permission on `SYMBIOTYC/CLOUD-COMPUTE` but is not listed as a member of the `SYMBIOTYC` organization. This is a diagnostic clue only; it has not been established as the cause.
-- No organization membership, organization Actions policy, or Cloudflare OIDC trust policy was changed. Do not broaden Cloudflare trust to the personal Runner repository as a workaround for this unresolved organization-repository OIDC issue.
+- Workflow: `SYMBIOTYC/CLOUD-COMPUTE/.github/workflows/control-plane-oidc-probe.yml`.
+- The workflow was simplified by removing the job-level `if` and concurrency wrapper, while retaining `id-token: write` at both workflow and job levels.
+- Probe run [`53116511969`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116511969) passed; after removing the temporary diagnostic workflow, [`53116556784`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116556784) passed again.
+- The JWT claims matched the configured issuer, audience `symbiotyc-cloud-control-plane`, immutable repository subject, `refs/heads/main`, and exact `control-plane-oidc-probe.yml` workflow ref. The Control Plane Worker accepted the token and returned a valid registry response (`worker_count=0`).
+- The separate temporary OIDC environment diagnostic workflow was deleted after the successful test. No organization membership, organization Actions policy, or Cloudflare OIDC trust setting was changed.
+- The earlier missing-environment failure is no longer reproducible with the simplified probe. Keep the successful runs as evidence; do not broaden the Worker trust policy as a workaround.
 
-GitHub's documented requirement is `id-token: write` at workflow or job level. Since that requirement is already met in the checked workflow, the remaining investigation is the organization/repository Actions execution context and policy; the available GitHub connector cannot inspect or change those organization-level settings.

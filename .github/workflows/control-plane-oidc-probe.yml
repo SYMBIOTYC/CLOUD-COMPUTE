@@ -63,6 +63,17 @@ jobs:
             -H "Authorization: Bearer $token" \
             "$CONTROL_PLANE_URL/v1/registry/workers")"
           printf '%s' "$response" | jq -e '.ok == true and (.workers | type == "array")' >/dev/null
+          printf '%s' "$response" | jq -e '
+            .workers | all(.[];
+
+              ((.hostPresence == "ACTIVE") or (.hostPresence == "EXPIRED") or (.hostPresence == "NOT_SEEN"))
+              and (.health | type == "object")
+              and (.hostLeaseRemainingSeconds | type == "number")
+              and ((has("token") | not))
+              and ((has("token_hash") | not))
+              and ((has("health_json") | not))
+            )
+          ' >/dev/null
           printf 'OIDC registry read passed; worker_count=%s\n' \
             "$(printf '%s' "$response" | jq -er '.workers | length')"
 

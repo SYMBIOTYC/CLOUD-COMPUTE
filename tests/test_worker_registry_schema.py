@@ -385,7 +385,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.execute("PRAGMA foreign_keys = ON")
         try:
-            for migration_sql in self.sql[:-1]:
+            for migration_sql in self.sql[:3]:
                 db.executescript(migration_sql)
             db.execute(
                 "INSERT INTO compute_workers(worker_id,display_name,runtime,os_arch,software_version,"
@@ -401,7 +401,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
                  "2026-12-01T00:00:00.000Z", "2026-12-01T00:05:00.000Z"),
             )
             db.commit()
-            db.executescript(self.sql[-1])
+            db.executescript(self.sql[3])
             row = db.execute(
                 "SELECT lease_id,worker_id,job_id,status,generation,issued_at,expires_at "
                 "FROM compute_worker_leases WHERE lease_id='lease-preserve'"
@@ -420,7 +420,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.execute("PRAGMA foreign_keys = ON")
         try:
-            for migration_sql in self.sql[:-1]:
+            for migration_sql in self.sql[:3]:
                 db.executescript(migration_sql)
             for worker_id in ("worker-dup-01", "worker-dup-02"):
                 db.execute(
@@ -438,7 +438,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
                 )
             db.commit()
             with self.assertRaises(sqlite3.IntegrityError):
-                db.executescript(self.sql[-1])
+                db.executescript(self.sql[3])
             columns = {row[1] for row in db.execute(
                 "PRAGMA table_info(compute_worker_leases)"
             ).fetchall()}

@@ -108,6 +108,7 @@ The persistent Ubuntu host's authoritative client/API contract and installation 
 
 - [Host agent ↔ Worker Registry API contract](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/docs/host-agent-contract.md) documents OIDC-protected one-time registration, the exact heartbeat schema, 120-second presence TTL, monotonic sequence fencing, and staged credential rotation.
 - [Secure host-agent installation](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/docs/host-agent-installation.md) documents the Ubuntu Server 24.04 installer, Node.js 22+, secure config/token handoff and service verification.
+- [Node.js 22 prerequisite bootstrap](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/scripts/install-nodejs-22.sh) installs the runtime from a fingerprint-pinned, repository-scoped APT source without a full system upgrade.
 - [Installer source](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/scripts/install-host-agent.sh) validates the registered host identity and credential before enabling only `ubuntu-time-agent.service`.
 - Worker identity grammar is shared by both sides: 3–128 characters, alphanumeric first, then alphanumeric, dot, underscore, hyphen or colon.
 

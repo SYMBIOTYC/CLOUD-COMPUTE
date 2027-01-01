@@ -45,3 +45,18 @@ Do not revoke a worker that is carrying real work just to complete a test. Use a
 ## Current production snapshot
 
 As of 2026-12-27, the production D1 registry has zero workers, credentials, capabilities, leases, and events. This is an intentional clean state, not evidence of a completed runtime acceptance. Worker version 11 is active at 100%; migration `0004_worker_lease_lifecycle` is applied; the GitHub Actions OIDC read-only probe succeeds. Full F2 acceptance remains open until a real host completes the sequence above.
+
+
+## Persistent Ubuntu host enrollment (UBUNTU-TIME)
+
+The persistent Ubuntu host path is implemented by [SYMBIOTYC/UBUNTU-TIME](https://github.com/SYMBIOTYC/UBUNTU-TIME), not by a GitHub-hosted Runner. The host agent is installed as a host-owned systemd service and uses this Registry's workerId and swk_ credential.
+
+The proposed host extension in [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40) adds:
+- exact heartbeat schema with hostId, bootId, monotonic sequence, agentVersion and bounded health;
+- a 120-second host-presence lease independent of per-job leases;
+- admission fencing so expired hosts do not receive new job leases;
+- self-service key rotation: active credential remains usable until the replacement's first valid heartbeat.
+
+The matching agent sends heartbeats every 30 seconds and stages key renewal at day 20 of the 30-day token lifetime. Host lease expiry only affects new task admission. It must not trigger a host shutdown, service restart, desktop replacement or Tunnel teardown.
+
+**Current gate:** PR #40 is still draft/unmerged, D1 migration 0005 is not in production, and there is no real host enrolled. Keep the registry empty until a persistent Ubuntu host and secure one-time credential handoff are available. Do not treat a GitHub Actions runner as that host.

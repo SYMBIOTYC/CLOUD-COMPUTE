@@ -90,7 +90,7 @@ A passing repository CI run is not evidence of a deployed public viewer, a tenan
 
 This page describes only short-lived GitHub-hosted Browser Session Broker jobs. It is not the lifecycle contract for a user's persistent Ubuntu server.
 
-Persistent Ubuntu servers/desktops use [SYMBIOTYC/UBUNTU-TIME](https://github.com/SYMBIOTYC/UBUNTU-TIME) and the Cloud-Compute Worker Registry. The architecture is recorded in [UBUNTU-TIME Session Continuity](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/feature/ubuntu-time-host-agent/docs/session-continuity-architecture.md).
+Persistent Ubuntu servers/desktops use [SYMBIOTYC/UBUNTU-TIME](https://github.com/SYMBIOTYC/UBUNTU-TIME) and the Cloud-Compute Worker Registry. The architecture is recorded in [UBUNTU-TIME Session Continuity](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/docs/session-continuity-architecture.md).
 
 Important separation:
 - Browser Session Broker claims and starts an ephemeral desktop job on GitHub-hosted ubuntu-24.04. A job ends and its VM is discarded.

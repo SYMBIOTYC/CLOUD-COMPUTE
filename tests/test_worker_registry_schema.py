@@ -536,3 +536,34 @@ if __name__ == "__main__":
                 "UPDATE compute_workers SET heartbeat_sequence=-1 WHERE worker_id=?",
                 ("worker-test-01",),
             )
+
+
+    def test_pending_worker_credential_rotation_columns_are_private_and_unique(self):
+        columns = {
+            row[1] for row in self.db.execute(
+                "PRAGMA table_info(compute_workers)"
+            ).fetchall()
+        }
+        self.assertTrue({
+            "pending_credential_id",
+            "pending_token_hash",
+            "pending_expires_at",
+        }.issubset(columns))
+        index = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' "
+            "AND name='idx_compute_workers_pending_credential_hash'"
+        ).fetchone()
+        self.assertIsNotNone(index)
+        self.assertIn("WHERE pending_token_hash IS NOT NULL", index[0])
+
+        self.create_worker()
+        self.db.execute(
+            "UPDATE compute_workers SET pending_credential_id=?,pending_token_hash=?,pending_expires_at=? WHERE worker_id=?",
+            ("pending-01", "a" * 64, "2030-01-01T00:00:00Z", "worker-test-01"),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.create_worker("worker-test-02")
+            self.db.execute(
+                "UPDATE compute_workers SET pending_credential_id=?,pending_token_hash=?,pending_expires_at=? WHERE worker_id=?",
+                ("pending-02", "a" * 64, "2030-01-01T00:00:00Z", "worker-test-02"),
+            )

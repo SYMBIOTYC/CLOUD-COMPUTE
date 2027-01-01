@@ -18,9 +18,12 @@ This repository describes architecture and bootstrap contracts. A README or work
 - [Browser Session Broker API and deployment gates](docs/browser-session-broker.md)
 - [Ubuntu Browser Desktop Sessions](docs/ubuntu-browser-desktop-sessions.md)
 
-## Ubuntu Desktop Runner workflows
-- [Session workflow](.github/workflows/ubuntu-browser-desktop.yml) — manual/broker dispatch; OIDC is granted only to this workflow.
-- [PR smoke workflow](.github/workflows/ubuntu-browser-desktop-pr.yml) — no OIDC permission; validates XFCE, Chromium and loopback-only VNC/noVNC.
+## Canonical Ubuntu Desktop Runner
+
+- [SYMBIOTYC/UBUNTU-RUNNER](https://github.com/SYMBIOTYC/UBUNTU-RUNNER) is the organization-owned, non-fork repository for the canonical Ubuntu 24.04 XFCE + Chromium Runner.
+- [Main desktop workflow](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/blob/main/.github/workflows/linux-browser-desktop.yml) — five-minute Broker queue polling, OIDC claim/heartbeat and bounded desktop lifecycle.
+- [PR smoke workflow](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/blob/main/.github/workflows/linux-browser-desktop-pr.yml) — no OIDC permission; validates XFCE, Chromium and loopback-only VNC/noVNC.
+- The older `.github/workflows/ubuntu-browser-desktop.yml` in this repository is a staging/legacy template, not the Broker's trusted Runner identity.
 
 ## Bootstrap CI status
 
@@ -44,7 +47,7 @@ The Ubuntu 24.04 workflow validates the repository baseline and emits a short-li
 
 ## Browser Session Broker
 
-The browser-session broker is deployed at `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev` and uses its own SQLite-backed `BrowserSessionStore` Durable Object namespace. Public session creation remains disabled pending authenticated site admission and abuse controls; the temporary OIDC test-seed gate is disabled. The Broker does not reuse another service's database or RemoteView namespace. See [API contract, deployment and verification status](docs/browser-session-broker.md).
+The browser-session broker is deployed at `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev` and uses its own SQLite-backed `BrowserSessionStore` Durable Object namespace. Its OIDC trust is pinned to `SYMBIOTYC/UBUNTU-RUNNER`, repository ID `1520372582`, and the exact `linux-browser-desktop.yml@refs/heads/main` workflow reference. The new Runner's OIDC claim, CORS checks and public-create gate passed; first scheduled run is still pending. Public session creation and the temporary OIDC test-seed gate remain disabled. See [API contract, deployment and verification status](docs/browser-session-broker.md).
 
 ## Worker Registry implementation
 
@@ -60,6 +63,13 @@ See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 
 The source-controlled Control Plane includes OIDC-admin-protected lease create, renew, release and read routes, generation fencing, concurrency checks, and atomic lease expiry/revocation audit transitions. Migration 0004 and SQLite SQL-level regression tests are source-controlled. **Migration 0004 is applied to production D1 and Worker version 11 is active.** The GitHub OIDC read-only registry probe passed in runs [53116511969](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116511969) and [53116556784](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116556784); registry response was valid with zero enrolled workers. End-to-end lease transitions still require a real enrolled worker. See [lease lifecycle acceptance evidence](docs/architecture-and-acceptance.md#worker-lease-lifecycle--source-implementation-status-2026-12-22).
 
+
+### Canonical Runner onboarding evidence (2027-01-01)
+
+- [Organization Runner desktop smoke #53120393660](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120393660) — passed lifecycle tests, XFCE, Chromium, screenshots and loopback-only VNC/noVNC.
+- [No-OIDC PR smoke #53120393665](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120393665) — passed.
+- [Broker OIDC/CORS/create-gate check #53120545622](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120545622) — OIDC claim and security gate checks passed; desktop job was still running when the doc was updated.
+- A first actual `schedule` event is still required before the five-minute cadence is considered operational.
 
 ### Latest desktop smoke evidence (2026-12-31)
 

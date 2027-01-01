@@ -54,6 +54,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
             "0002_worker_credentials",
             "0003_worker_credential_expiry",
             "0004_worker_lease_lifecycle",
+            "0005_worker_host_heartbeat_lease",
         })
         columns = {row[1] for row in self.db.execute(
             "PRAGMA table_info(compute_worker_credentials)"

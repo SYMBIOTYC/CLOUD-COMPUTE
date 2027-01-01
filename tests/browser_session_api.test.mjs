@@ -5,6 +5,7 @@ import {
   isSessionExpired,
   validateCreateSessionBody,
   validateHeartbeatBody,
+  sessionCreateFailureStatus,
 } from "../services/browser-session/broker.mjs";
 
 test("session creation accepts bounded TTL and UUID idempotency key without a bearer token", () => {
@@ -59,4 +60,10 @@ test("CORS preflight rejects an origin outside the configured allowlist", async 
   });
   assert.equal(response.status, 403);
   assert.equal(response.headers.get("access-control-allow-origin"), null);
+});
+
+test("public session creation maps queue and rate limits to HTTP 429", () => {
+  assert.equal(sessionCreateFailureStatus({ error: "queue_full" }), 429);
+  assert.equal(sessionCreateFailureStatus({ error: "rate_limited", retryAfterSeconds: 900 }), 429);
+  assert.equal(sessionCreateFailureStatus({ error: "session_store_error" }), 503);
 });

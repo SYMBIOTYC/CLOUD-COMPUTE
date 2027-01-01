@@ -15,6 +15,7 @@ This repository describes architecture and bootstrap contracts. A README or work
 
 ## Documentation
 - [Architecture and acceptance](docs/architecture-and-acceptance.md)
+- [Production Worker Registry enrollment gate](docs/production-worker-enrollment.md) — OIDC registration preconditions, one-time credential handling and acceptance sequence.
 - [Browser Session Broker API and deployment gates](docs/browser-session-broker.md)
 - [Ubuntu Browser Desktop Sessions](docs/ubuntu-browser-desktop-sessions.md)
 

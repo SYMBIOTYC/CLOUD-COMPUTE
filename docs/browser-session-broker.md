@@ -34,7 +34,9 @@ The deployed routes were verified on 2027-01-01 with a live GitHub Actions `work
 - CORS preflight returned HTTP 204 and the exact allow-origin for `https://spineanimator.github.io`; an unlisted origin received HTTP 403.
 - Public session creation returned HTTP 503 `session_creation_disabled`.
 
-Claim and heartbeat use no long-lived secrets. A schedule-triggered poll and a heartbeat for a real, claimed session remain to be observed.
+Claim and heartbeat use no long-lived secrets. A real test-only session was then exercised by Runner workflow run [53115096857](https://github.com/vladleopold/ci-cd/actions/runs/53115096857): the OIDC seed route created a session, the Runner sent two successful `running` heartbeats and one `stopped` heartbeat, read back `status=stopped` with `testOnly=true`, and completed the desktop/loopback-VNC checks. The temporary `SESSION_TEST_SEED_ENABLED` flag was returned to `false` immediately after seed creation; public `SESSION_CREATE_ENABLED` remained `false` throughout.
+
+A schedule-triggered `schedule` event is still not observed, even though the workflow is enabled and its five-minute cron registration was resynced.
 
 ## Queue and abuse controls
 

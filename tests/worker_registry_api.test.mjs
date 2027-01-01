@@ -734,7 +734,8 @@ test("host can stage a replacement credential without revoking its active creden
   assert.equal(db.calls.length, 2);
   assert.match(db.calls[0].sql, /SET pending_credential_id=\?,pending_token_hash=\?,pending_expires_at=\?/);
   assert.match(db.calls[0].sql, /EXISTS \(SELECT 1 FROM compute_worker_credentials/);
-  assert.match(db.calls[1].sql, /worker_credential_rotation_pending/);
+  assert.match(db.calls[1].sql, /INSERT INTO compute_worker_events/);
+  assert.equal(db.calls[1].args[2], "worker_credential_rotation_pending");
   assert.doesNotMatch(db.calls[0].sql, /SET revoked_at/);
 });
 
@@ -769,7 +770,8 @@ test("new pending credential is promoted only after its first valid heartbeat", 
   assert.match(db.calls[1].sql, /pending_token_hash/);
   assert.match(db.calls[2].sql, /pending_credential_id=NULL/);
   assert.match(db.calls[3].sql, /UPDATE compute_worker_credentials SET last_used_at/);
-  assert.match(db.calls[4].sql, /worker_credential_rotated/);
+  assert.match(db.calls[4].sql, /INSERT INTO compute_worker_events/);
+  assert.equal(db.calls[4].args[2], "worker_credential_rotated");
   assert.match(db.calls[5].sql, /heartbeat/);
 });
 

@@ -23,6 +23,14 @@ export function expired(record, now = Date.now()) {
   return !Number.isFinite(at) || at <= now;
 }
 
+export function validTestSeedRecord(input) {
+  return input && typeof input === "object"
+    && typeof input.id === "string" && uuid.test(input.id)
+    && Number.isSafeInteger(input.runId) && input.runId >= 1
+    && Number.isSafeInteger(input.runAttempt) && input.runAttempt >= 1
+    && Number.isInteger(input.ttlSeconds) && input.ttlSeconds >= 60 && input.ttlSeconds <= 600;
+}
+
 export class BrowserSessionStore {
   constructor(state) {
     this.state = state;
@@ -31,6 +39,41 @@ export class BrowserSessionStore {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/sessions/test-seed") {
+      let body;
+      try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+      if (!validTestSeedRecord(body)) return json({ ok: false, error: "invalid_test_seed" }, 400);
+      const result = await this.storage.transaction(async txn => {
+        const runKey = `test-run:${body.runId}:${body.runAttempt}`;
+        const existingId = await txn.get(runKey);
+        if (existingId) {
+          const existing = await txn.get(`session:${existingId}`);
+          if (existing && !terminal.has(existing.status) && !expired(existing)) {
+            return { session: existing, reused: true };
+          }
+        }
+        const nowMs = Date.now();
+        const now = new Date(nowMs).toISOString();
+        const session = {
+          id: body.id,
+          status: "starting",
+          createdAt: now,
+          claimedAt: now,
+          expiresAt: new Date(nowMs + body.ttlSeconds * 1000).toISOString(),
+          startedAt: null,
+          stoppedAt: null,
+          workflowRunId: body.runId,
+          runAttempt: body.runAttempt,
+          lastHeartbeatAt: null,
+          testOnly: true,
+        };
+        await txn.put(`session:${session.id}`, session);
+        await txn.put(runKey, session.id);
+        return { session, reused: false };
+      });
+      return json({ ok: true, ...result }, result.reused ? 200 : 201);
+    }
+
     if (request.method === "POST" && url.pathname === "/sessions/create") {
       let body;
       try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }

@@ -610,11 +610,12 @@ test("rejects unsafe or inconsistent health metrics", () => {
 test("heartbeat database update is monotonic and records the host lease expiry", async () => {
   const { response, db } = await withHeartbeatRequest([1, 1, 1]);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    ok: true, workerId: "runner-01", heartbeatAt: (await response.json()).heartbeatAt,
-    hostLeaseExpiresAt: (await response.json()).hostLeaseExpiresAt,
-    heartbeatSequence: 1,
-  });
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.workerId, "runner-01");
+  assert.equal(body.heartbeatSequence, 1);
+  assert.equal(typeof body.heartbeatAt, "string");
+  assert.equal(typeof body.hostLeaseExpiresAt, "string");
   assert.match(db.calls[0].sql, /heartbeat_sequence</);
   assert.match(db.calls[0].sql, /host_lease_expires_at/);
   assert.match(db.calls[2].sql, /heartbeat_sequence/);

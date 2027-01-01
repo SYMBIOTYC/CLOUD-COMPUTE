@@ -37,7 +37,7 @@ This is a baseline abuse-control layer, not a complete identity or billing syste
 
 The GitHub Actions runner polls every five minutes using the `schedule` event and a short-lived OIDC token. It claims at most one queued session per poll. This gives a worst-case normal queue wait of about five minutes, plus runner startup time.
 
-Set the repository variable `SESSION_BROKER_URL` to the deployed Worker base URL. It is a URL, not a secret. Until configured, scheduled polling exits safely without starting a desktop job. No `SESSION_API_TOKEN` or `GITHUB_DISPATCH_TOKEN` is needed.
+The runner reads the repository variable `SESSION_BROKER_URL` when present and otherwise uses the deployed endpoint `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The URL is public configuration, not a secret. No `SESSION_API_TOKEN` or `GITHUB_DISPATCH_TOKEN` is needed.
 
 ## Persistence
 
@@ -47,7 +47,7 @@ Wrangler declares the binding and a `new_sqlite_classes` migration. Cloudflare p
 
 ## Deployment and security status
 
-The original D1-backed broker source was merged in PR #35 but was not deployed. This branch replaces D1 persistence with SQLite-backed Durable Objects and adds queue, OIDC and rate-limit tests. It is not deployed or live yet. No existing production/staging database, KV namespace or RemoteView Worker was changed.
+The Broker Worker is deployed at `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. Its SQLite-backed `BrowserSessionStore` Durable Object namespace was provisioned by the first deployment. No existing production/staging database, KV namespace or RemoteView Worker was changed. Public session creation remains disabled in the deployed configuration.
 
 The current runner binds x11vnc and noVNC to loopback only. Do not expose either through a public tunnel. Public remote viewing requires an authenticated RFB-to-WebSocket transport and Cloudflare Access protection.
 

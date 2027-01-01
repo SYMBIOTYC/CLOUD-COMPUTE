@@ -126,3 +126,42 @@ test("public session creation is rate limited per hashed client address", async 
   assert.equal(blocked.status, 429);
   assert.equal((await blocked.json()).error, "rate_limited");
 });
+
+
+test("test session seed creates a starting-only record and reuses the same GitHub run attempt", async () => {
+  const { store } = makeStore();
+  const seed = (id) => new Request("https://store.internal/sessions/test-seed", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, runId: 12345, runAttempt: 1, ttlSeconds: 600 }),
+  });
+
+  const first = await store.fetch(seed("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+  assert.equal(first.status, 201);
+  const firstBody = await first.json();
+  assert.equal(firstBody.session.status, "starting");
+  assert.equal(firstBody.session.testOnly, true);
+  assert.equal(firstBody.session.workflowRunId, 12345);
+
+  const repeated = await store.fetch(seed("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
+  assert.equal(repeated.status, 200);
+  const repeatedBody = await repeated.json();
+  assert.equal(repeatedBody.reused, true);
+  assert.equal(repeatedBody.session.id, firstBody.session.id);
+});
+
+test("test session seed rejects out-of-range TTL and invalid run attempts", async () => {
+  const { store } = makeStore();
+  const response = await store.fetch(new Request("https://store.internal/sessions/test-seed", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      runId: 12345,
+      runAttempt: 1,
+      ttlSeconds: 3600,
+    }),
+  }));
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "invalid_test_seed");
+});

@@ -83,3 +83,21 @@ test("public session creation is disabled unless explicitly enabled", async () =
     assert.equal((await response.json()).error, "session_creation_disabled");
   }
 });
+
+
+test("Runner OIDC requires the exact immutable repository subject", () => {
+  const base = {
+    SESSION_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
+    SESSION_GITHUB_REPOSITORY: "vladleopold/ci-cd",
+    SESSION_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/linux-browser-desktop.yml@refs/heads/main",
+  };
+  assert.equal(runnerOidcOptions(base), null);
+  const subject = "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main";
+  assert.deepEqual(runnerOidcOptions({ ...base, SESSION_GITHUB_SUBJECT: subject }), {
+    audience: base.SESSION_OIDC_AUDIENCE,
+    repository: base.SESSION_GITHUB_REPOSITORY,
+    ref: "refs/heads/main",
+    workflowRef: base.SESSION_GITHUB_WORKFLOW_REF,
+    subject,
+  });
+});

@@ -8,6 +8,7 @@ A separate Cloudflare Worker service for on-demand Ubuntu desktop sessions. It d
 
 - `POST /v1/browser-sessions` — create a session. No static bearer token is required. Accepts exactly `ttlSeconds` (60–3600) and a UUID `idempotencyKey`.
 - `POST /v1/browser-sessions/claim` — runner claims the oldest queued session. Requires a short-lived GitHub Actions OIDC token.
+- `POST /v1/browser-sessions/test-seed` — creates a marked, starting-state test session for one GitHub Actions run attempt. Requires the pinned Runner OIDC identity and the explicit `SESSION_TEST_SEED_ENABLED=true` feature flag; disabled by default. It does not enable or call public session creation.
 - `GET /v1/browser-sessions/{id}` — read one session using its unguessable UUID capability.
 - `POST /v1/browser-sessions/{id}/heartbeat` — runner status update; requires a valid GitHub Actions OIDC token with the configured audience, repository, branch and workflow ref.
 - `POST /v1/browser-sessions/{id}/stop` — records a stop request using the UUID capability. Cancelling the GitHub Actions run and stopping the desktop process remain follow-up work.
@@ -69,5 +70,7 @@ Before broad public rollout, implement run cancellation and active desktop teard
 ## Public session creation gate
 
 Public creation is fail-closed. The Worker returns `503 session_creation_disabled` unless `SESSION_CREATE_ENABLED = "true"` is explicitly configured. Keep it false until the website has verified user identity and an abuse-control challenge or equivalent server-side admission control. CORS is not authentication and must not be used as the admission boundary.
+
+The separate test-seed route is also fail-closed. `SESSION_TEST_SEED_ENABLED` defaults to `false`; when temporarily enabled, only the pinned GitHub Actions Runner OIDC subject can create a test-only record. Test sessions carry `testOnly=true`, are idempotent per run/attempt, have a maximum 10-minute TTL, and can only be started through the guarded route. Disable the flag immediately after the live heartbeat test.
 
 Runner OIDC claim and heartbeat routes remain independently available for integration verification while public creation is disabled.

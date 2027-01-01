@@ -77,14 +77,24 @@ function bearer(request) {
   return value.startsWith("Bearer ") ? value.slice(7) : "";
 }
 
-async function runnerAuthorized(request, env) {
-  if (!env.SESSION_OIDC_AUDIENCE || !env.SESSION_GITHUB_REPOSITORY || !env.SESSION_GITHUB_WORKFLOW_REF) return false;
-  return verifyGitHubActionsOidc(bearer(request), {
+export function runnerOidcOptions(env) {
+  if (!env.SESSION_OIDC_AUDIENCE
+      || !env.SESSION_GITHUB_REPOSITORY
+      || !env.SESSION_GITHUB_WORKFLOW_REF
+      || !env.SESSION_GITHUB_SUBJECT) return null;
+  return {
     audience: env.SESSION_OIDC_AUDIENCE,
     repository: env.SESSION_GITHUB_REPOSITORY,
     ref: "refs/heads/main",
     workflowRef: env.SESSION_GITHUB_WORKFLOW_REF,
-  });
+    subject: env.SESSION_GITHUB_SUBJECT,
+  };
+}
+
+async function runnerAuthorized(request, env) {
+  const options = runnerOidcOptions(env);
+  if (!options) return false;
+  return verifyGitHubActionsOidc(bearer(request), options);
 }
 
 function sessionStore(env) {

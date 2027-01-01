@@ -798,3 +798,101 @@ test("a failed pending-token activation does not return successful rotation", as
   assert.deepEqual(await response.json(), { ok: false, error: "credential_rotation_conflict" });
   assert.equal(db.calls.length, 6);
 });
+
+
+test("admin inventory exposes host presence, lease time and health without credentials", async () => {
+  const auth = await makeAdminAuth();
+  const activeExpiry = new Date(Date.now() + 60_000).toISOString();
+  const expiredExpiry = new Date(Date.now() - 10_000).toISOString();
+  let query = "";
+  const db = {
+    prepare(sql) {
+      query = sql;
+      return {
+        async all() {
+          return {
+            results: [
+              {
+                worker_id: "ubuntu-active-01",
+                display_name: "Persistent Ubuntu",
+                runtime: "ubuntu-time-host-agent",
+                os_arch: "linux-x64",
+                software_version: "0.1.0",
+                max_concurrency: 1,
+                state: "ready",
+                last_heartbeat_at: new Date().toISOString(),
+                created_at: "2027-01-01T00:00:00.000Z",
+                updated_at: new Date().toISOString(),
+                host_boot_id: "7e9c2f20-ecdd-4ec4-84f4-19981ea31111",
+                heartbeat_sequence: 9,
+                agent_version: "0.1.0",
+                health_json: '{"state":"healthy","load1m":0.25}',
+                host_lease_expires_at: activeExpiry,
+              },
+              {
+                worker_id: "ubuntu-expired-01",
+                display_name: "Expired Ubuntu",
+                runtime: "ubuntu-time-host-agent",
+                os_arch: "linux-x64",
+                software_version: "0.1.0",
+                max_concurrency: 1,
+                state: "ready",
+                last_heartbeat_at: "2026-12-31T00:00:00.000Z",
+                created_at: "2027-01-01T00:00:00.000Z",
+                updated_at: "2026-12-31T00:00:00.000Z",
+                host_boot_id: "7e9c2f20-ecdd-4ec4-84f4-19981ea31112",
+                heartbeat_sequence: 3,
+                agent_version: "0.1.0",
+                health_json: '{"state":"degraded","load1m":5}',
+                host_lease_expires_at: expiredExpiry,
+              },
+              {
+                worker_id: "ubuntu-never-seen-01",
+                display_name: "Not Seen Ubuntu",
+                runtime: "ubuntu-time-host-agent",
+                os_arch: "linux-x64",
+                software_version: "0.1.0",
+                max_concurrency: 1,
+                state: "registered",
+                last_heartbeat_at: null,
+                created_at: "2027-01-01T00:00:00.000Z",
+                updated_at: "2027-01-01T00:00:00.000Z",
+                host_boot_id: null,
+                heartbeat_sequence: 0,
+                agent_version: null,
+                health_json: "{}",
+                host_lease_expires_at: null,
+              },
+            ],
+          };
+        },
+      };
+    },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(auth.jwks);
+  try {
+    const response = await handleWorkerRegistryRequest(
+      new Request("https://control.example/v1/registry/workers", {
+        method: "GET",
+        headers: { authorization: auth.authorization },
+      }),
+      { ...adminConfig, STATE_DB: db },
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.workers[0].hostPresence, "ACTIVE");
+    assert.ok(body.workers[0].hostLeaseRemainingSeconds > 0);
+    assert.equal(body.workers[0].health.state, "healthy");
+    assert.equal(body.workers[1].hostPresence, "EXPIRED");
+    assert.equal(body.workers[1].hostLeaseRemainingSeconds, 0);
+    assert.equal(body.workers[2].hostPresence, "NOT_SEEN");
+    assert.equal(body.workers[2].hostLeaseRemainingSeconds, 0);
+    assert.match(query, /host_boot_id/);
+    assert.match(query, /host_lease_expires_at/);
+    assert.equal(Object.hasOwn(body.workers[0], "token"), false);
+    assert.equal(Object.hasOwn(body.workers[0], "token_hash"), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

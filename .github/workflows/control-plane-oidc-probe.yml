@@ -9,19 +9,14 @@ permissions:
   contents: read
   id-token: write
 
-concurrency:
-  group: control-plane-oidc-probe
-  cancel-in-progress: false
-
 jobs:
   registry-read:
     name: Read Worker Registry through GitHub OIDC
-    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
       id-token: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
     steps:
       - name: Request short-lived GitHub OIDC token
         shell: bash
@@ -29,17 +24,26 @@ jobs:
           OIDC_AUDIENCE: symbiotyc-cloud-control-plane
         run: |
           set -euo pipefail
-          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
-            echo "::error::GitHub did not provide the OIDC request environment for this job."
-            exit 1
-          fi
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Missing ACTIONS_ID_TOKEN_REQUEST_URL}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
           response="$(curl --fail --silent --show-error \
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$OIDC_AUDIENCE")"
           token="$(printf '%s' "$response" | jq -er '.value')"
           echo "::add-mask::$token"
-          payload="$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null)"
-          printf '%s' "$payload" | jq '{iss,aud,sub,repository,ref,workflow_ref,event_name,iat,exp,nbf}'
+          TOKEN="$token" node -e '
+            const token = process.env.TOKEN;
+            const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+            console.log(JSON.stringify({
+              iss: payload.iss,
+              aud: payload.aud,
+              sub: payload.sub,
+              repository: payload.repository,
+              ref: payload.ref,
+              workflow_ref: payload.workflow_ref,
+              event_name: payload.event_name
+            }, null, 2));
+          '
           printf '%s' "$token" > "$RUNNER_TEMP/control-plane-oidc-token"
 
       - name: Verify OIDC access to the registry

@@ -6,9 +6,10 @@ Date: 2027-01-01
 
 - Worker Registry change [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40) merged as `149c8d5a157eb5587fac1598474584a5ed565700`.
 - Production D1 migration `0005_worker_host_heartbeat_lease` applied.
-- Cloudflare Worker `symbiotyc-cloud-control-plane` v12 deployed at 100%.
+- Cloudflare Worker `symbiotyc-cloud-control-plane` v13 deployed at 100%.
 - Production E2E [#53126100175](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53126100175) passed temporary worker registration, 120-second host-presence lease, sequence fencing, staged credential rotation, old-key rejection and replay rejection.
-- Temporary E2E worker and its credentials were revoked after the test.
+- Temporary E2E workers and credentials were revoked after the test (2 revoked workers, 3 inactive credentials, 0 leases).
+- [PR #43](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/43) added the admin inventory read model; Worker v13 exposes `ACTIVE` / `EXPIRED` / `NOT_SEEN`, remaining host-lease seconds, boot ID, sequence, agent version and health without credentials.
 
 ## Host continuity contract
 

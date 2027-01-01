@@ -61,7 +61,7 @@ The earlier lifecycle E2E run [`53115096857`](https://github.com/vladleopold/ci-
 - Default branch: `main`.
 - Cron: `4-59/5 * * * *` (every five minutes, offset from minute zero).
 - The workflow is present on the default branch. The first real `event=schedule` run is still required before the cadence can be marked operational.
-- GitHub may delay scheduled runs during high load; do not promise a five-minute queue wait until observed scheduled events confirm the behavior.
+- GitHub documents that scheduled runs may be delayed or dropped during high load and that schedules execute only from the default branch ([GitHub Actions event documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). The repository is non-fork and the workflow is on `main`, but its first scheduled event has not yet been observed; do not promise a five-minute queue wait until the event appears.
 
 The Runner reads `SESSION_BROKER_URL` from the repository variable when present and otherwise uses `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The URL is public configuration, not a secret.
 

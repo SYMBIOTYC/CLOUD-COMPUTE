@@ -118,7 +118,7 @@ test("test session seed stays disabled unless an explicit feature flag is enable
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ runId: 123, runAttempt: 1, ttlSeconds: 600 }),
-  }), { SESSION_TEST_SEED_ENABLED: "false" });
+  }), { SESSION_TEST_SEED_ENABLED: "false", SESSION_STORE: {} });
   assert.equal(response.status, 404);
   assert.equal((await response.json()).error, "test_seed_disabled");
 });

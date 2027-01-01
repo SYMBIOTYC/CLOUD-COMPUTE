@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      run_host_registry_e2e:
+        description: Run isolated Worker Registry heartbeat and credential rotation E2E
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -59,3 +65,145 @@ jobs:
           printf '%s' "$response" | jq -e '.ok == true and (.workers | type == "array")' >/dev/null
           printf 'OIDC registry read passed; worker_count=%s\n' \
             "$(printf '%s' "$response" | jq -er '.workers | length')"
+
+  host-registry-e2e:
+    name: Persistent host heartbeat and credential rotation E2E
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_host_registry_e2e == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[registry-e2e]')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify host registration, heartbeat fencing and staged credential rotation
+        shell: bash
+        env:
+          CONTROL_PLANE_URL: https://symbiotyc-cloud-control-plane.vladyslavchaplygin.workers.dev
+          OIDC_AUDIENCE: symbiotyc-cloud-control-plane
+        run: |
+          set -euo pipefail
+          worker_id="ubuntu-time-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          boot_id="00000000-0000-4000-8000-000000000001"
+          oidc_token=""
+          active_token=""
+          pending_token=""
+          registered=false
+
+          cleanup() {
+            local status
+            if [[ "$registered" == "true" && -n "$oidc_token" ]]; then
+              status="$(curl --silent --show-error -o "$RUNNER_TEMP/revoke.json" -w "%{http_code}" \
+                -X POST "$CONTROL_PLANE_URL/v1/registry/workers/$worker_id/revoke" \
+                -H "Authorization: Bearer $oidc_token")" || status="000"
+              if [[ "$status" == "200" ]]; then
+                echo "Temporary Worker Registry probe revoked."
+              else
+                echo "::error::Could not revoke temporary probe worker (HTTP $status)."
+                cat "$RUNNER_TEMP/revoke.json" 2>/dev/null || true
+              fi
+            fi
+            rm -f "$RUNNER_TEMP/control-plane-oidc-token" \
+              "$RUNNER_TEMP/worker-active-token" "$RUNNER_TEMP/worker-pending-token" \
+              "$RUNNER_TEMP/worker-registration.json" "$RUNNER_TEMP/heartbeat.json" \
+              "$RUNNER_TEMP/heartbeat-response.json" "$RUNNER_TEMP/rotation-response.json"
+          }
+          trap cleanup EXIT
+
+          oidc_response="$(curl --fail --silent --show-error \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$OIDC_AUDIENCE")"
+          oidc_token="$(printf '%s' "$oidc_response" | jq -er '.value')"
+          echo "::add-mask::$oidc_token"
+          printf '%s' "$oidc_token" > "$RUNNER_TEMP/control-plane-oidc-token"
+          chmod 600 "$RUNNER_TEMP/control-plane-oidc-token"
+
+          jq -n --arg workerId "$worker_id" '{
+            workerId:$workerId,
+            displayName:"UBUNTU-TIME isolated E2E probe",
+            runtime:"ubuntu-time-host-agent",
+            osArch:"linux-x64",
+            softwareVersion:"0.1.0",
+            maxConcurrency:1,
+            capabilities:["persistent-host-e2e"],
+            labels:{testOnly:true}
+          }' > "$RUNNER_TEMP/worker-registration.json"
+
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/registration-response.json" -w "%{http_code}" \
+            -X POST "$CONTROL_PLANE_URL/v1/registry/workers/register" \
+            -H "Authorization: Bearer $oidc_token" \
+            -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/worker-registration.json")"
+          [[ "$status" == "201" ]]
+          registered=true
+          active_token="$(jq -er '.credential' "$RUNNER_TEMP/registration-response.json")"
+          echo "::add-mask::$active_token"
+          printf '%s' "$active_token" > "$RUNNER_TEMP/worker-active-token"
+          chmod 600 "$RUNNER_TEMP/worker-active-token"
+
+          write_heartbeat() {
+            local sequence="$1"
+            jq -n --arg hostId "$worker_id" --arg bootId "$boot_id" --argjson sequence "$sequence" '{
+              hostId:$hostId,
+              bootId:$bootId,
+              sequence:$sequence,
+              agentVersion:"0.1.0",
+              health:{
+                state:"healthy",
+                load1m:0.05,
+                memoryTotalBytes:1073741824,
+                memoryAvailableBytes:536870912,
+                uptimeSeconds:900
+              }
+            }' > "$RUNNER_TEMP/heartbeat.json"
+          }
+
+          write_heartbeat 1
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/heartbeat-response.json" -w "%{http_code}" \
+            -X POST "$CONTROL_PLANE_URL/v1/registry/heartbeat" \
+            -H "Authorization: Bearer $active_token" \
+            -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/heartbeat.json")"
+          [[ "$status" == "200" ]]
+          jq -e '.ok == true and .heartbeatSequence == 1 and .credentialRotated == false' \
+            "$RUNNER_TEMP/heartbeat-response.json" >/dev/null
+          jq -e '((.hostLeaseExpiresAt|fromdateiso8601) - (.heartbeatAt|fromdateiso8601)) >= 119 and ((.hostLeaseExpiresAt|fromdateiso8601) - (.heartbeatAt|fromdateiso8601)) <= 121' \
+            "$RUNNER_TEMP/heartbeat-response.json" >/dev/null
+
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/rotation-response.json" -w "%{http_code}" \
+            -X POST "$CONTROL_PLANE_URL/v1/registry/workers/$worker_id/credentials/rotate" \
+            -H "Authorization: Bearer $active_token")"
+          [[ "$status" == "200" ]]
+          pending_token="$(jq -er '.credential' "$RUNNER_TEMP/rotation-response.json")"
+          echo "::add-mask::$pending_token"
+          jq -e '.ok == true and .activation == "next_successful_heartbeat" and .workerId == env.WORKER_ID' \
+            --arg WORKER_ID "$worker_id" "$RUNNER_TEMP/rotation-response.json" >/dev/null
+          printf '%s' "$pending_token" > "$RUNNER_TEMP/worker-pending-token"
+          chmod 600 "$RUNNER_TEMP/worker-pending-token"
+
+          write_heartbeat 2
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/heartbeat-response.json" -w "%{http_code}" \
+            -X POST "$CONTROL_PLANE_URL/v1/registry/heartbeat" \
+            -H "Authorization: Bearer $pending_token" \
+            -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/heartbeat.json")"
+          [[ "$status" == "200" ]]
+          jq -e '.ok == true and .heartbeatSequence == 2 and .credentialRotated == true' \
+            "$RUNNER_TEMP/heartbeat-response.json" >/dev/null
+
+          write_heartbeat 3
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/heartbeat-response.json" -w "%{http_code}" \
+            -X POST "$CONTROL_PLANE_URL/v1/registry/heartbeat" \
+            -H "Authorization: Bearer $active_token" \
+            -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/heartbeat.json")"
+          [[ "$status" == "401" ]]
+
+          write_heartbeat 2
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/heartbeat-response.json" -w "%{http_code}" \
+            -X POST "$CONTROL_PLANE_URL/v1/registry/heartbeat" \
+            -H "Authorization: Bearer $pending_token" \
+            -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/heartbeat.json")"
+          [[ "$status" == "409" ]]
+          jq -e '.error == "heartbeat_sequence_conflict"' "$RUNNER_TEMP/heartbeat-response.json" >/dev/null
+          echo "PASS: Worker registration, 120s host-presence lease, heartbeat sequence fencing, staged credential rotation, old-key revocation and replay rejection."

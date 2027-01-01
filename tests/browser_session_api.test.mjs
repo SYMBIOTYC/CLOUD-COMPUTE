@@ -67,3 +67,19 @@ test("public session creation maps queue and rate limits to HTTP 429", () => {
   assert.equal(sessionCreateFailureStatus({ error: "rate_limited", retryAfterSeconds: 900 }), 429);
   assert.equal(sessionCreateFailureStatus({ error: "session_store_error" }), 503);
 });
+
+test("public session creation is disabled unless explicitly enabled", async () => {
+  for (const enabled of [undefined, "false"]) {
+    const env = { SESSION_STORE: {}, SESSION_CREATE_ENABLED: enabled };
+    const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ttlSeconds: 600,
+        idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+      }),
+    }), env);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error, "session_creation_disabled");
+  }
+});

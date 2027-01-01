@@ -51,7 +51,7 @@ The browser-session broker is deployed at `https://symbiotyc-browser-session-bro
 
 ## Worker Registry implementation
 
-The additive D1 schema and lease lifecycle migration are deployed to the existing Cloudflare D1 control-state database. Cloudflare Access protects the Worker hostname; only registry paths are Access-bypassed and remain protected by GitHub Actions OIDC or worker credentials. Worker version 11 is active.
+The additive D1 schema and lease lifecycle migration are deployed to the existing Cloudflare D1 control-state database. Cloudflare Access protects the Worker hostname; only registry paths are Access-bypassed and remain protected by GitHub Actions OIDC or worker credentials. Worker version 12 is active.
 
 See [architecture and acceptance evidence](docs/architecture-and-acceptance.md).
 
@@ -91,6 +91,6 @@ Persistent Ubuntu hosts use the separate [SYMBIOTYC/UBUNTU-TIME](https://github.
 - Host lease expiry blocks new compute assignments only. It does not stop the Ubuntu OS, desktop, browser, user services or integrations.
 - GitHub-hosted Runner A/B/C rotation is independent of the persistent host and must not change its host ID, disks, processes, Tunnel or user connections.
 
-The additive Worker Registry API/schema for this contract is under review in [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40). It is a draft and has not been deployed. Production D1 migration 0005 and Worker rollout remain gated on CI/review and an authenticated real-host enrollment target. See the [UBUNTU-TIME continuity architecture](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/feature/ubuntu-time-host-agent/docs/session-continuity-architecture.md).
+The additive Worker Registry API/schema merged in [PR #40](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/40) as `149c8d5a157eb5587fac1598474584a5ed565700`. Production D1 migration `0005_worker_host_heartbeat_lease` is applied and Cloudflare Worker version 12 is deployed. [Production E2E #53126100175](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53126100175) passed host registration, heartbeat TTL, sequence fencing and credential rotation. Only revoked synthetic E2E probe rows remain; there is no active real Ubuntu host credential or lease. See the [UBUNTU-TIME continuity architecture](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/feature/ubuntu-time-host-agent/docs/session-continuity-architecture.md).
 
 Do not reuse the ephemeral Browser Session Broker, the Windows GROUP lease contract, or the disposable Runner's OIDC identity for the host agent.

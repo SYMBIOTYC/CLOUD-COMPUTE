@@ -27,7 +27,13 @@ The Broker validates the GitHub OIDC signature against GitHub's JWKS and checks 
 repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main
 ```
 
-The deployed claim route was verified end to end on 2027-01-01 with a live GitHub Actions `workflow_dispatch` token. The Broker returned HTTP 200 with an empty queue (`{"ok":true,"session":null}`). Claim and heartbeat use no long-lived secrets. A schedule-triggered poll and a session heartbeat with an actual claimed session remain to be observed.
+The deployed routes were verified on 2027-01-01 with a live GitHub Actions `workflow_dispatch` token:
+- `POST /claim` returned HTTP 200 with an empty queue (`{"ok":true,"session":null}`).
+- The heartbeat route accepted the same OIDC identity, then rejected an intentionally invalid test payload with HTTP 400 `invalid_run_id` before touching the session store.
+- CORS preflight returned HTTP 204 and the exact allow-origin for `https://spineanimator.github.io`; an unlisted origin received HTTP 403.
+- Public session creation returned HTTP 503 `session_creation_disabled`.
+
+Claim and heartbeat use no long-lived secrets. A schedule-triggered poll and a heartbeat for a real, claimed session remain to be observed.
 
 ## Queue and abuse controls
 

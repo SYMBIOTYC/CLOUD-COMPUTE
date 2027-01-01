@@ -252,7 +252,21 @@ test("requires GitHub OIDC authorization for lifecycle mutations", async () => {
 
 import { hashWorkerToken } from "../services/worker-registry/auth.mjs";
 
-async function withHeartbeatRequest(batchChanges) {
+const validHostHeartbeat = {
+  hostId: "runner-01",
+  bootId: "7e9c2f20-ecdd-4ec4-84f4-19981ea31111",
+  sequence: 1,
+  agentVersion: "0.1.0",
+  health: {
+    state: "healthy",
+    load1m: 0.25,
+    memoryTotalBytes: 1024,
+    memoryAvailableBytes: 512,
+    uptimeSeconds: 123,
+  },
+};
+
+async function withHeartbeatRequest(batchChanges, body = validHostHeartbeat) {
   const token = "swk_" + "A".repeat(43);
   const tokenHash = await hashWorkerToken(token);
   const calls = [];
@@ -283,7 +297,9 @@ async function withHeartbeatRequest(batchChanges) {
   };
   const response = await handleWorkerRegistryRequest(
     new Request("https://control.example/v1/registry/heartbeat", {
-      method: "POST", headers: { authorization: "Bearer " + token },
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify(body),
     }),
     { STATE_DB: db },
   );
@@ -554,4 +570,52 @@ test("releases an active lease with one guarded transition and one event", async
   assert.equal((await response.json()).lease.status, "released");
   assert.match(db.calls[0].sql, /status='released'/);
   assert.equal(db.calls[1].args[2], "lease_released");
+});
+
+
+import { validateWorkerHeartbeat } from "../services/control-plane/worker-registry-api.mjs";
+
+test("accepts a valid persistent host heartbeat bound to the credential worker identity", () => {
+  assert.equal(validateWorkerHeartbeat(validHostHeartbeat, "runner-01"), null);
+});
+
+test("rejects a heartbeat that tries to claim another host identity", () => {
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, hostId: "other-host" }, "runner-01"),
+    "host_identity_mismatch");
+});
+
+test("rejects missing, duplicate, or invalid host heartbeat fields", () => {
+  assert.equal(validateWorkerHeartbeat(null, "runner-01"), "invalid_body");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, extra: "x" }, "runner-01"), "invalid_body");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, sequence: 0 }, "runner-01"), "invalid_sequence");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, bootId: "bad" }, "runner-01"), "invalid_boot_id");
+  assert.equal(validateWorkerHeartbeat({ ...validHostHeartbeat, agentVersion: "latest" }, "runner-01"), "invalid_agent_version");
+});
+
+test("rejects unsafe or inconsistent health metrics", () => {
+  assert.equal(validateWorkerHeartbeat({
+    ...validHostHeartbeat,
+    health: { ...validHostHeartbeat.health, memoryAvailableBytes: 2048 },
+  }, "runner-01"), "invalid_health");
+  assert.equal(validateWorkerHeartbeat({
+    ...validHostHeartbeat,
+    health: { ...validHostHeartbeat.health, unexpected: true },
+  }, "runner-01"), "invalid_health");
+  assert.equal(validateWorkerHeartbeat({
+    ...validHostHeartbeat,
+    health: { ...validHostHeartbeat.health, load1m: -1 },
+  }, "runner-01"), "invalid_health");
+});
+
+test("heartbeat database update is monotonic and records the host lease expiry", async () => {
+  const { response, db } = await withHeartbeatRequest([1, 1, 1]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ok: true, workerId: "runner-01", heartbeatAt: (await response.json()).heartbeatAt,
+    hostLeaseExpiresAt: (await response.json()).hostLeaseExpiresAt,
+    heartbeatSequence: 1,
+  });
+  assert.match(db.calls[0].sql, /heartbeat_sequence</);
+  assert.match(db.calls[0].sql, /host_lease_expires_at/);
+  assert.match(db.calls[2].sql, /heartbeat_sequence/);
 });

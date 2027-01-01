@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import broker from "../services/browser-session/broker.mjs";
 import {
   isSessionExpired,
   validateCreateSessionBody,
@@ -35,4 +36,27 @@ test("session expiry fails closed for invalid timestamps", () => {
   assert.equal(isSessionExpired("2026-12-31T10:00:00.000Z", Date.parse("2026-12-31T10:00:00.000Z")), true);
   assert.equal(isSessionExpired("2026-12-31T10:01:00.000Z", Date.parse("2026-12-31T10:00:00.000Z")), false);
   assert.equal(isSessionExpired("invalid", Date.now()), true);
+});
+
+test("CORS preflight allows only an explicitly configured website origin", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions", {
+    method: "OPTIONS",
+    headers: { origin: "https://spineanimator.github.io" },
+  }), {
+    SESSION_CORS_ORIGINS: "https://spineanimator.github.io,https://symbiotyc.github.io",
+  });
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("access-control-allow-origin"), "https://spineanimator.github.io");
+  assert.equal(response.headers.get("access-control-allow-credentials"), null);
+});
+
+test("CORS preflight rejects an origin outside the configured allowlist", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions", {
+    method: "OPTIONS",
+    headers: { origin: "https://evil.example" },
+  }), {
+    SESSION_CORS_ORIGINS: "https://spineanimator.github.io,https://symbiotyc.github.io",
+  });
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.get("access-control-allow-origin"), null);
 });

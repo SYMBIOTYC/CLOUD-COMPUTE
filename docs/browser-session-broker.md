@@ -48,6 +48,7 @@ Verified steps:
 - Broker heartbeat OIDC, CORS allow/deny checks and public creation gate verification passed.
 - The public create endpoint continues to return `503 session_creation_disabled`.
 - The test-seed flag remains disabled; this verification did not create a test session.
+- The same run completed the full desktop path: desktop/VNC install, headed Chromium, screenshot capture, and loopback-only listener checks all passed. Overall run conclusion: success.
 
 The preceding full desktop smoke run [`53120393660`](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120393660) passed: XFCE/Xvfb started, Chromium opened, screenshots were captured, and VNC/noVNC listeners were verified as loopback-only. A separate no-OIDC PR smoke run [`53120393665`](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53120393665) passed.
 

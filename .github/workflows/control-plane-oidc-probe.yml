@@ -166,8 +166,11 @@ jobs:
           [[ "$status" == "200" ]]
           jq -e '.ok == true and .heartbeatSequence == 1 and .credentialRotated == false' \
             "$RUNNER_TEMP/heartbeat-response.json" >/dev/null
-          jq -e '((.hostLeaseExpiresAt|fromdateiso8601) - (.heartbeatAt|fromdateiso8601)) >= 119 and ((.hostLeaseExpiresAt|fromdateiso8601) - (.heartbeatAt|fromdateiso8601)) <= 121' \
-            "$RUNNER_TEMP/heartbeat-response.json" >/dev/null
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const ttl = Date.parse(r.hostLeaseExpiresAt) - Date.parse(r.heartbeatAt);
+            if (!Number.isFinite(ttl) || ttl < 119000 || ttl > 121000) process.exit(1);
+          ' "$RUNNER_TEMP/heartbeat-response.json"
 
           status="$(curl --silent --show-error -o "$RUNNER_TEMP/rotation-response.json" -w "%{http_code}" \
             -X POST "$CONTROL_PLANE_URL/v1/registry/workers/$worker_id/credentials/rotate" \
@@ -175,7 +178,7 @@ jobs:
           [[ "$status" == "200" ]]
           pending_token="$(jq -er '.credential' "$RUNNER_TEMP/rotation-response.json")"
           echo "::add-mask::$pending_token"
-          jq -e '.ok == true and .activation == "next_successful_heartbeat" and .workerId == env.WORKER_ID' \
+          jq -e '.ok == true and .activation == "next_successful_heartbeat" and .workerId == $WORKER_ID' \
             --arg WORKER_ID "$worker_id" "$RUNNER_TEMP/rotation-response.json" >/dev/null
           printf '%s' "$pending_token" > "$RUNNER_TEMP/worker-pending-token"
           chmod 600 "$RUNNER_TEMP/worker-pending-token"

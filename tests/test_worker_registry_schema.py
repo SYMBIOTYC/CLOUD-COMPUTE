@@ -495,6 +495,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
 
 
     def test_persistent_host_heartbeat_metadata_and_lease_columns_are_present(self):
+        self.create_worker()
         columns = {
             row[1] for row in self.db.execute(
                 "PRAGMA table_info(compute_workers)"
@@ -536,6 +537,7 @@ class WorkerRegistrySchemaTests(unittest.TestCase):
 
 
     def test_pending_worker_credential_rotation_columns_are_private_and_unique(self):
+        self.create_worker()
         columns = {
             row[1] for row in self.db.execute(
                 "PRAGMA table_info(compute_workers)"

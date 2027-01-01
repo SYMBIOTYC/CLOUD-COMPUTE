@@ -266,7 +266,7 @@ const validHostHeartbeat = {
   },
 };
 
-async function withHeartbeatRequest(batchChanges, body = validHostHeartbeat) {
+async function withHeartbeatRequest(batchChanges, body = validHostHeartbeat, currentWorker = null) {
   const token = "swk_" + "A".repeat(43);
   const tokenHash = await hashWorkerToken(token);
   const calls = [];
@@ -283,6 +283,11 @@ async function withHeartbeatRequest(batchChanges, body = validHostHeartbeat) {
               worker_id: "runner-01", scopes_json: '{"heartbeat":true}',
               state: "ready", revoked_at: null,
             };
+          }
+          if (sql.includes("FROM compute_workers")) {
+            return currentWorker || (batchChanges[0] === 0
+              ? { state: "revoked", revoked_at: "2027-01-01T12:00:00.000Z", heartbeat_sequence: 0 }
+              : { state: "ready", revoked_at: null, heartbeat_sequence: 0 });
           }
           return null;
         },
@@ -445,7 +450,10 @@ test("creates a lease only through guarded worker capacity and job uniqueness ch
     released_at: null, expired_at: null, revoked_at: null,
   };
   const db = leaseLifecycleDb({
-    worker: { worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null },
+    worker: {
+      worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null,
+      host_lease_expires_at: "2099-01-01T00:00:00.000Z",
+    },
     lease,
     changes: [0, 0, 1, 1],
   });
@@ -619,4 +627,34 @@ test("heartbeat database update is monotonic and records the host lease expiry",
   assert.match(db.calls[0].sql, /heartbeat_sequence</);
   assert.match(db.calls[0].sql, /host_lease_expires_at/);
   assert.match(db.calls[2].sql, /heartbeat_sequence/);
+});
+
+
+test("rejects a stale host heartbeat sequence without reviving its lease", async () => {
+  const { response, db } = await withHeartbeatRequest(
+    [0, 0, 0],
+    { ...validHostHeartbeat, sequence: 1 },
+    { state: "ready", revoked_at: null, heartbeat_sequence: 1 },
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "heartbeat_sequence_conflict" });
+  assert.equal(db.calls.length, 3);
+});
+
+test("an expired host-presence lease cannot receive a new compute job lease", async () => {
+  const worker = {
+    worker_id: "runner-01", state: "ready", max_concurrency: 2, revoked_at: null,
+    host_lease_expires_at: "2020-01-01T00:00:00.000Z",
+  };
+  const db = leaseLifecycleDb({ worker, changes: [0, 0, 0, 0] });
+  const response = await withAdminDbRequest(
+    new Request("https://control.example/v1/registry/leases", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workerId: "runner-01", jobId: "job-stale-host", ttlSeconds: 300 }),
+    }),
+    db,
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, error: "worker_heartbeat_expired" });
 });

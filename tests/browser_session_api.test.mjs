@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import broker from "../services/browser-session/broker.mjs";
 import {
   isSessionExpired,
+  runnerOidcOptions,
   validateCreateSessionBody,
   validateHeartbeatBody,
   sessionCreateFailureStatus,

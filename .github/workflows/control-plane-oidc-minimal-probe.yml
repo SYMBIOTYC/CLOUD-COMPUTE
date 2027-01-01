@@ -1,0 +1,36 @@
+name: Control Plane OIDC Minimal Diagnostic
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/control-plane-oidc-minimal-probe.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  oidc-minimal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Request an OIDC token without application logic
+        shell: bash
+        env:
+          OIDC_AUDIENCE: symbiotyc-cloud-control-plane
+        run: |
+          set -euo pipefail
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+            echo "OIDC_ENV_PRESENT=false"
+            exit 2
+          fi
+          echo "OIDC_ENV_PRESENT=true"
+          response="$(curl --fail --silent --show-error \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$OIDC_AUDIENCE")"
+          jq -e '.value | type == "string" and length > 100' <<<"$response" >/dev/null
+          echo "OIDC_TOKEN_REQUEST=passed"

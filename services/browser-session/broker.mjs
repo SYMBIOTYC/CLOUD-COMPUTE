@@ -3,10 +3,6 @@ import { BrowserSessionStore } from "./session-store.mjs";
 
 export { BrowserSessionStore };
 
-const RUNNER_REPOSITORY = "SYMBIOTYC/CLOUD-COMPUTE";
-const RUNNER_WORKFLOW = "ubuntu-browser-desktop.yml";
-const RUNNER_REF = "main";
-
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: {
@@ -17,11 +13,31 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   },
 });
 
-export function constantTimeEqual(left, right) {
-  if (typeof left !== "string" || typeof right !== "string" || left.length !== right.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < left.length; i++) mismatch |= left.charCodeAt(i) ^ right.charCodeAt(i);
-  return mismatch === 0;
+function configuredOrigins(env) {
+  return new Set((env.SESSION_CORS_ORIGINS || "")
+    .split(",")
+    .map(origin => origin.trim())
+    .filter(Boolean));
+}
+
+function corsResponse(request, response, env) {
+  const origin = request.headers.get("origin");
+  const headers = new Headers(response.headers);
+  headers.append("vary", "Origin");
+  if (origin) {
+    if (!configuredOrigins(env).has(origin)) {
+      return json({ ok: false, error: "origin_not_allowed" }, 403);
+    }
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-methods", "GET,POST,OPTIONS");
+    headers.set("access-control-allow-headers", "authorization,content-type");
+    headers.set("access-control-max-age", "600");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export function validateCreateSessionBody(body) {
@@ -37,18 +53,9 @@ export function validateCreateSessionBody(body) {
   return null;
 }
 
-export function runnerDispatchInputs(sessionId, ttlSeconds, expiresAt) {
-  if (typeof sessionId !== "string"
-      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)
-      || !Number.isInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 3600
-      || typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt))) {
-    throw new Error("invalid_runner_dispatch_inputs");
-  }
-  return {
-    session_id: sessionId,
-    ttl_seconds: String(ttlSeconds),
-    expires_at: expiresAt,
-  };
+export function sessionCreateFailureStatus(result) {
+  if (result?.error === "queue_full" || result?.error === "rate_limited") return 429;
+  return Number.isInteger(result?.status) ? result.status : 503;
 }
 
 export function validateHeartbeatBody(body) {
@@ -68,12 +75,6 @@ export function isSessionExpired(expiresAt, nowMs = Date.now()) {
 function bearer(request) {
   const value = request.headers.get("authorization") || "";
   return value.startsWith("Bearer ") ? value.slice(7) : "";
-}
-
-function adminAuthorized(request, env) {
-  return typeof env.SESSION_API_TOKEN === "string"
-    && env.SESSION_API_TOKEN.length >= 40
-    && constantTimeEqual(bearer(request), env.SESSION_API_TOKEN);
 }
 
 async function runnerAuthorized(request, env) {
@@ -102,63 +103,50 @@ async function storeRequest(env, path, method = "GET", body) {
   return response.json();
 }
 
-async function dispatchRunner(env, sessionId, ttlSeconds, expiresAt) {
-  if (!env.GITHUB_DISPATCH_TOKEN || env.GITHUB_DISPATCH_TOKEN.length < 20) {
-    throw new Error("runner_dispatch_not_configured");
-  }
-  const response = await fetch(
-    `https://api.github.com/repos/${RUNNER_REPOSITORY}/actions/workflows/${RUNNER_WORKFLOW}/dispatches`,
-    {
-      method: "POST",
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
-        "content-type": "application/json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "symbiotyc-browser-session-broker",
-      },
-      body: JSON.stringify({ ref: RUNNER_REF, inputs: runnerDispatchInputs(sessionId, ttlSeconds, expiresAt) }),
-    },
-  );
-  if (response.status !== 204) throw new Error(`runner_dispatch_failed_${response.status}`);
-}
-
 export async function handleBrowserSessionRequest(request, env) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/v1/browser-sessions")) return null;
   if (!env.SESSION_STORE) return json({ ok: false, error: "session_store_unavailable" }, 503);
 
+  // Public session creation uses a bounded queue and UUID capability IDs; no static bearer secret.
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions") {
-    if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
+    if (env.SESSION_CREATE_ENABLED !== "true") {
+      return json({ ok: false, error: "session_creation_disabled" }, 503);
+    }
     let body;
     try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const invalid = validateCreateSessionBody(body);
     if (invalid) return json({ ok: false, error: invalid }, 400);
-    if (!env.GITHUB_DISPATCH_TOKEN) return json({ ok: false, error: "runner_dispatch_not_configured" }, 503);
-
+    const address = request.headers.get("cf-connecting-ip") || "unknown";
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
+    const clientKey = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
     const id = crypto.randomUUID();
     const created = await storeRequest(env, "/sessions/create", "POST", {
-      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds,
+      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds, clientKey,
     });
-    if (!created.ok) return json({ ok: false, error: created.error || "session_store_error" }, 503);
-    if (created.reused) return json({ ok: true, session: created.record, reused: true });
-
-    try {
-      await dispatchRunner(env, id, body.ttlSeconds, created.record.expiresAt);
-    } catch (error) {
-      await storeRequest(env, `/sessions/${id}/fail`, "POST", {});
-      return json({ ok: false, error: error.message === "runner_dispatch_not_configured"
-        ? "runner_dispatch_not_configured" : "runner_dispatch_failed" }, 502);
+    if (!created.ok) {
+      const status = sessionCreateFailureStatus(created);
+      const response = json({ ok: false, error: created.error || "session_store_error", retryAfterSeconds: created.retryAfterSeconds }, status);
+      if (status === 429 && Number.isInteger(created.retryAfterSeconds)) {
+        response.headers.set("retry-after", String(created.retryAfterSeconds));
+      }
+      return response;
     }
-    return json({ ok: true, session: created.record, reused: false }, 202);
+    return json({ ok: true, session: created.record, reused: created.reused }, created.reused ? 200 : 202);
+  }
+
+  if (request.method === "POST" && url.pathname === "/v1/browser-sessions/claim") {
+    if (!await runnerAuthorized(request, env)) return json({ ok: false, error: "unauthorized_runner" }, 401);
+    const result = await storeRequest(env, "/sessions/claim", "POST", {});
+    return json(result, result.ok ? 200 : 503);
   }
 
   const match = url.pathname.match(/^\/v1\/browser-sessions\/([0-9a-f-]{36})(?:\/(heartbeat|stop))?$/i);
   if (!match) return json({ ok: false, error: "not_found" }, 404);
   const [, id, action] = match;
 
+  // The unguessable session UUID is the capability for reading/stopping that one session.
   if (request.method === "GET" && !action) {
-    if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     const result = await storeRequest(env, `/sessions/${id}`);
     return json(result, result.ok ? 200 : result.error === "session_not_found" ? 404 : 503);
   }
@@ -174,7 +162,6 @@ export async function handleBrowserSessionRequest(request, env) {
   }
 
   if (request.method === "POST" && action === "stop") {
-    if (!adminAuthorized(request, env)) return json({ ok: false, error: "unauthorized" }, 401);
     const result = await storeRequest(env, `/sessions/${id}/stop`, "POST", {});
     return json(result, result.ok ? 202 : result.error === "session_not_found" ? 404 : 503);
   }
@@ -184,11 +171,17 @@ export async function handleBrowserSessionRequest(request, env) {
 
 export default {
   async fetch(request, env) {
-    if (request.method === "OPTIONS") return new Response(null, {
-      status: 204,
-      headers: { "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "authorization,content-type", "access-control-max-age": "600", "vary": "Origin" },
-    });
+    const origin = request.headers.get("origin");
+    if (request.method === "OPTIONS") {
+      if (!origin || !configuredOrigins(env).has(origin)) {
+        return json({ ok: false, error: "origin_not_allowed" }, 403);
+      }
+      return corsResponse(request, new Response(null, { status: 204 }), env);
+    }
+    if (origin && !configuredOrigins(env).has(origin)) {
+      return json({ ok: false, error: "origin_not_allowed" }, 403);
+    }
     const response = await handleBrowserSessionRequest(request, env);
-    return response || json({ ok: false, error: "not_found" }, 404);
+    return corsResponse(request, response || json({ ok: false, error: "not_found" }, 404), env);
   },
 };

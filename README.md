@@ -101,3 +101,16 @@ Do not reuse the ephemeral Browser Session Broker, the Windows GROUP lease contr
 - [PR #43](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/pull/43) merged; inventory API reports host presence, remaining lease seconds, boot ID, sequence, agent version and parsed health.
 - Cloudflare `symbiotyc-cloud-control-plane` Worker v13 is deployed at 100%, with existing OIDC and D1 bindings preserved.
 - Latest production OIDC probe validates the worker inventory shape and credential redaction.
+
+### Host-agent bootstrap and API contract (2027-01-01)
+
+The persistent Ubuntu host's authoritative client/API contract and installation procedure now live in [SYMBIOTYC/UBUNTU-TIME](https://github.com/SYMBIOTYC/UBUNTU-TIME):
+
+- [Host agent ↔ Worker Registry API contract](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/docs/host-agent-contract.md) documents OIDC-protected one-time registration, the exact heartbeat schema, 120-second presence TTL, monotonic sequence fencing, and staged credential rotation.
+- [Secure host-agent installation](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/docs/host-agent-installation.md) documents the Ubuntu Server 24.04 installer, Node.js 22+, secure config/token handoff and service verification.
+- [Installer source](https://github.com/SYMBIOTYC/UBUNTU-TIME/blob/main/scripts/install-host-agent.sh) validates the registered host identity and credential before enabling only `ubuntu-time-agent.service`.
+- Worker identity grammar is shared by both sides: 3–128 characters, alphanumeric first, then alphanumeric, dot, underscore, hyphen or colon.
+
+Registration remains a deliberate OIDC-admin bootstrap operation at `POST /v1/registry/workers/register`; the returned `swk_` credential must be transferred directly to the enrolled host over an authorized encrypted channel. The host agent uses that credential only for heartbeat and self-service credential rotation. Do not issue a new worker credential on routine Runner jobs or publish it in logs, artifacts, summaries or repository secrets.
+
+The persistent host is still **not enrolled**. Registry production E2E proves the API contract with synthetic workers; it is not evidence of a live Ubuntu host or heartbeat. The host install, Tunnel activation and desktop reconnect acceptance gates remain open until a real persistent Ubuntu Server 24.04 machine is securely enrolled and observed.

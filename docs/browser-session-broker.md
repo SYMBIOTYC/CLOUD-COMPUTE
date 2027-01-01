@@ -21,7 +21,13 @@ The session UUID is a bearer capability for status/stop operations. Keep it priv
 - Ref: `main`
 - OIDC audience: `symbiotyc-browser-session-broker`
 
-The Broker validates the GitHub OIDC signature against GitHub's JWKS and checks issuer, audience, repository, ref, workflow ref, event type and token lifetime. Runner claim and heartbeat calls do not use long-lived secrets.
+The Broker validates the GitHub OIDC signature against GitHub's JWKS and checks issuer, audience, repository, ref, workflow ref, event type, token lifetime, and the exact immutable GitHub subject:
+
+```
+repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main
+```
+
+The deployed claim route was verified end to end on 2027-01-01 with a live GitHub Actions `workflow_dispatch` token. The Broker returned HTTP 200 with an empty queue (`{"ok":true,"session":null}`). Claim and heartbeat use no long-lived secrets. A schedule-triggered poll and a session heartbeat with an actual claimed session remain to be observed.
 
 ## Queue and abuse controls
 
@@ -51,7 +57,7 @@ The Broker Worker is deployed at `https://symbiotyc-browser-session-broker.vlady
 
 The current runner binds x11vnc and noVNC to loopback only. Do not expose either through a public tunnel. Public remote viewing requires an authenticated RFB-to-WebSocket transport and Cloudflare Access protection.
 
-Before broad public rollout, implement run cancellation and active desktop teardown on stop, reclaim abandoned `starting` sessions, add user identity/quotas, and verify the full deployed OIDC handshake end to end.
+Before broad public rollout, implement run cancellation and active desktop teardown on stop, reclaim abandoned `starting` sessions, add user identity/quotas, and verify a heartbeat against a real test session. Keep public creation disabled until server-side identity and anti-abuse admission are in place.
 
 
 ## Public session creation gate

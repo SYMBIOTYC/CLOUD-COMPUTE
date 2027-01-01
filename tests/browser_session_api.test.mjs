@@ -5,6 +5,7 @@ import {
   isSessionExpired,
   runnerOidcOptions,
   validateCreateSessionBody,
+  validateTestSeedBody,
   validateHeartbeatBody,
   sessionCreateFailureStatus,
 } from "../services/browser-session/broker.mjs";
@@ -101,4 +102,33 @@ test("Runner OIDC requires the exact immutable repository subject", () => {
     workflowRef: base.SESSION_GITHUB_WORKFLOW_REF,
     subject,
   });
+});
+
+
+test("test session seed accepts only a bounded TTL and positive runner identifiers", () => {
+  assert.equal(validateTestSeedBody({ runId: 123, runAttempt: 1, ttlSeconds: 600 }), null);
+  assert.equal(validateTestSeedBody({ runId: 0, runAttempt: 1, ttlSeconds: 600 }), "invalid_run_id");
+  assert.equal(validateTestSeedBody({ runId: 123, runAttempt: 0, ttlSeconds: 600 }), "invalid_run_attempt");
+  assert.equal(validateTestSeedBody({ runId: 123, runAttempt: 1, ttlSeconds: 3600 }), "invalid_ttl");
+  assert.equal(validateTestSeedBody({ runId: 123, runAttempt: 1, ttlSeconds: 600, extra: true }), "invalid_body");
+});
+
+test("test session seed stays disabled unless an explicit feature flag is enabled", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions/test-seed", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ runId: 123, runAttempt: 1, ttlSeconds: 600 }),
+  }), { SESSION_TEST_SEED_ENABLED: "false" });
+  assert.equal(response.status, 404);
+  assert.equal((await response.json()).error, "test_seed_disabled");
+});
+
+test("test session seed requires the pinned Runner OIDC identity", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions/test-seed", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ runId: 123, runAttempt: 1, ttlSeconds: 600 }),
+  }), { SESSION_TEST_SEED_ENABLED: "true", SESSION_STORE: {} });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).error, "unauthorized_runner");
 });

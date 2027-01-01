@@ -13,6 +13,33 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   },
 });
 
+function configuredOrigins(env) {
+  return new Set((env.SESSION_CORS_ORIGINS || "")
+    .split(",")
+    .map(origin => origin.trim())
+    .filter(Boolean));
+}
+
+function corsResponse(request, response, env) {
+  const origin = request.headers.get("origin");
+  const headers = new Headers(response.headers);
+  headers.append("vary", "Origin");
+  if (origin) {
+    if (!configuredOrigins(env).has(origin)) {
+      return json({ ok: false, error: "origin_not_allowed" }, 403);
+    }
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-methods", "GET,POST,OPTIONS");
+    headers.set("access-control-allow-headers", "authorization,content-type");
+    headers.set("access-control-max-age", "600");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export function validateCreateSessionBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)
       || Object.keys(body).length !== 2
@@ -129,11 +156,17 @@ export async function handleBrowserSessionRequest(request, env) {
 
 export default {
   async fetch(request, env) {
-    if (request.method === "OPTIONS") return new Response(null, {
-      status: 204,
-      headers: { "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "authorization,content-type", "access-control-max-age": "600", "vary": "Origin" },
-    });
+    const origin = request.headers.get("origin");
+    if (request.method === "OPTIONS") {
+      if (!origin || !configuredOrigins(env).has(origin)) {
+        return json({ ok: false, error: "origin_not_allowed" }, 403);
+      }
+      return corsResponse(request, new Response(null, { status: 204 }), env);
+    }
+    if (origin && !configuredOrigins(env).has(origin)) {
+      return json({ ok: false, error: "origin_not_allowed" }, 403);
+    }
     const response = await handleBrowserSessionRequest(request, env);
-    return response || json({ ok: false, error: "not_found" }, 404);
+    return corsResponse(request, response || json({ ok: false, error: "not_found" }, 404), env);
   },
 };

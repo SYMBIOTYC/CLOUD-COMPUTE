@@ -75,6 +75,36 @@ export function validateWorkerRegistration(body) {
 const hasExactKeys = (body, keys) => Object.keys(body).length === keys.length
   && keys.every(key => Object.prototype.hasOwnProperty.call(body, key));
 
+export function validateWorkerHeartbeat(body, expectedWorkerId) {
+  if (!body || typeof body !== "object" || Array.isArray(body)
+      || !hasExactKeys(body, ["hostId", "bootId", "sequence", "agentVersion", "health"])) {
+    return "invalid_body";
+  }
+  if (typeof body.hostId !== "string" || body.hostId !== expectedWorkerId) {
+    return "host_identity_mismatch";
+  }
+  if (typeof body.bootId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.bootId)) {
+    return "invalid_boot_id";
+  }
+  if (!Number.isSafeInteger(body.sequence) || body.sequence < 1) return "invalid_sequence";
+  if (typeof body.agentVersion !== "string" || body.agentVersion.length > 80
+      || !/^\d+\.\d+\.\d+$/.test(body.agentVersion)) return "invalid_agent_version";
+  const health = body.health;
+  if (!health || typeof health !== "object" || Array.isArray(health)
+      || !hasExactKeys(health, ["state", "load1m", "memoryTotalBytes", "memoryAvailableBytes", "uptimeSeconds"])
+      || !["healthy", "degraded"].includes(health.state)
+      || typeof health.load1m !== "number" || !Number.isFinite(health.load1m)
+      || health.load1m < 0 || health.load1m > 256
+      || !Number.isSafeInteger(health.memoryTotalBytes) || health.memoryTotalBytes < 1
+      || !Number.isSafeInteger(health.memoryAvailableBytes) || health.memoryAvailableBytes < 0
+      || health.memoryAvailableBytes > health.memoryTotalBytes
+      || !Number.isSafeInteger(health.uptimeSeconds) || health.uptimeSeconds < 0) {
+    return "invalid_health";
+  }
+  return null;
+}
+
 export function validateLeaseCreateBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)
       || !hasExactKeys(body, ["workerId", "jobId", "ttlSeconds"])) return "invalid_body";
@@ -156,10 +186,13 @@ async function expireLease(env, lease, timestamp) {
 
 async function leaseConflictAfterCreate(env, workerId, jobId) {
   const worker = await env.STATE_DB.prepare(
-    "SELECT worker_id,state,max_concurrency,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+    "SELECT worker_id,state,max_concurrency,revoked_at,host_lease_expires_at FROM compute_workers WHERE worker_id=? LIMIT 1"
   ).bind(workerId).first();
   if (!worker) return "worker_not_found";
   if (worker.state !== "ready" || worker.revoked_at) return "worker_not_eligible";
+  if (!worker.host_lease_expires_at || Date.parse(worker.host_lease_expires_at) <= Date.now()) {
+    return "worker_heartbeat_expired";
+  }
   const activeJob = await env.STATE_DB.prepare(
     "SELECT lease_id FROM compute_worker_leases WHERE job_id=? AND status='active' LIMIT 1"
   ).bind(jobId).first();
@@ -234,22 +267,55 @@ export async function handleWorkerRegistryRequest(request, env) {
   if (url.pathname === "/v1/registry/heartbeat" && request.method === "POST") {
     const credential = await workerCredential(request, env);
     if (!credential || credential.state === "revoked" || credential.revoked_at) return json({ ok: false, error: "unauthorized" }, 401);
+    const parsed = await readLeaseJsonBody(request);
+    if (parsed.error) return json({ ok: false, error: parsed.error }, parsed.status);
+    const validationError = validateWorkerHeartbeat(parsed.body, credential.worker_id);
+    if (validationError) {
+      return json({ ok: false, error: validationError }, validationError === "host_identity_mismatch" ? 403 : 400);
+    }
+
     const timestamp = nowIso();
+    const hostLeaseExpiresAt = new Date(Date.parse(timestamp) + 120_000).toISOString();
+    const healthJson = JSON.stringify(parsed.body.health);
     const results = await env.STATE_DB.batch([
       env.STATE_DB.prepare(
-        "UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=? WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND EXISTS (SELECT 1 FROM compute_worker_credentials WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>?)"
-      ).bind(timestamp, timestamp, credential.worker_id, credential.credential_id, credential.worker_id, timestamp),
+        "UPDATE compute_workers SET state=CASE WHEN state='draining' THEN state ELSE 'ready' END,last_heartbeat_at=?,updated_at=?,host_boot_id=?,heartbeat_sequence=?,agent_version=?,health_json=?,host_lease_expires_at=? WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND heartbeat_sequence<? AND EXISTS (SELECT 1 FROM compute_worker_credentials WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>?)"
+      ).bind(timestamp, timestamp, parsed.body.bootId, parsed.body.sequence, parsed.body.agentVersion, healthJson, hostLeaseExpiresAt,
+        credential.worker_id, parsed.body.sequence, credential.credential_id, credential.worker_id, timestamp),
       env.STATE_DB.prepare(
-        "UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked')"
-      ).bind(timestamp, credential.credential_id, credential.worker_id, timestamp, credential.worker_id),
+        "UPDATE compute_worker_credentials SET last_used_at=? WHERE credential_id=? AND worker_id=? AND revoked_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM compute_workers WHERE worker_id=? AND revoked_at IS NULL AND state<>'revoked' AND heartbeat_sequence=? AND host_boot_id=?)"
+      ).bind(timestamp, credential.credential_id, credential.worker_id, timestamp, credential.worker_id,
+        parsed.body.sequence, parsed.body.bootId),
       env.STATE_DB.prepare(
         "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,?,?,?,? WHERE changes()>0"
-      ).bind(id(), credential.worker_id, "heartbeat", "{}", timestamp),
+      ).bind(id(), credential.worker_id, "heartbeat", JSON.stringify({
+        bootId: parsed.body.bootId,
+        sequence: parsed.body.sequence,
+        agentVersion: parsed.body.agentVersion,
+        healthState: parsed.body.health.state,
+        hostLeaseExpiresAt,
+      }), timestamp),
     ]);
-    if (results?.[0]?.meta?.changes !== 1 || results?.[1]?.meta?.changes !== 1) {
+    if (results?.[0]?.meta?.changes !== 1) {
+      const current = await env.STATE_DB.prepare(
+        "SELECT state,revoked_at,heartbeat_sequence FROM compute_workers WHERE worker_id=? LIMIT 1"
+      ).bind(credential.worker_id).first();
+      if (!current || current.revoked_at || current.state === "revoked") {
+        return json({ ok: false, error: "unauthorized" }, 401);
+      }
+      if (Number(current.heartbeat_sequence || 0) >= parsed.body.sequence) {
+        return json({ ok: false, error: "heartbeat_sequence_conflict" }, 409);
+      }
       return json({ ok: false, error: "unauthorized" }, 401);
     }
-    return json({ ok: true, workerId: credential.worker_id, heartbeatAt: timestamp });
+    if (results?.[1]?.meta?.changes !== 1) return json({ ok: false, error: "unauthorized" }, 401);
+    return json({
+      ok: true,
+      workerId: credential.worker_id,
+      heartbeatAt: timestamp,
+      heartbeatSequence: parsed.body.sequence,
+      hostLeaseExpiresAt,
+    });
   }
 
 
@@ -263,7 +329,7 @@ export async function handleWorkerRegistryRequest(request, env) {
 
     const { workerId, jobId, ttlSeconds } = parsed.body;
     const worker = await env.STATE_DB.prepare(
-      "SELECT worker_id,state,max_concurrency,revoked_at FROM compute_workers WHERE worker_id=? LIMIT 1"
+      "SELECT worker_id,state,max_concurrency,revoked_at,host_lease_expires_at FROM compute_workers WHERE worker_id=? LIMIT 1"
     ).bind(workerId).first();
     if (!worker) return json({ ok: false, error: "worker_not_found" }, 404);
     if (worker.state !== "ready" || worker.revoked_at) {
@@ -284,8 +350,8 @@ export async function handleWorkerRegistryRequest(request, env) {
           "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT lower(hex(randomblob(16))),worker_id,'lease_expired',json_object('leaseId',lease_id,'generation',generation,'transitionId',?),? FROM compute_worker_leases WHERE expired_transition_id=?"
         ).bind(expiredTransitionId, timestamp, expiredTransitionId),
         env.STATE_DB.prepare(
-          "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) SELECT ?,w.worker_id,?,'active',COALESCE((SELECT MAX(generation)+1 FROM compute_worker_leases WHERE job_id=?),1),?,? FROM compute_workers w WHERE w.worker_id=? AND w.state='ready' AND w.revoked_at IS NULL AND (SELECT COUNT(*) FROM compute_worker_leases l WHERE l.worker_id=w.worker_id AND l.status='active' AND l.expires_at>?)<w.max_concurrency AND NOT EXISTS(SELECT 1 FROM compute_worker_leases l WHERE l.job_id=? AND l.status='active')"
-        ).bind(leaseId, jobId, jobId, timestamp, expiresAt, workerId, timestamp, jobId),
+          "INSERT INTO compute_worker_leases(lease_id,worker_id,job_id,status,generation,issued_at,expires_at) SELECT ?,w.worker_id,?,'active',COALESCE((SELECT MAX(generation)+1 FROM compute_worker_leases WHERE job_id=?),1),?,? FROM compute_workers w WHERE w.worker_id=? AND w.state='ready' AND w.revoked_at IS NULL AND w.host_lease_expires_at>? AND (SELECT COUNT(*) FROM compute_worker_leases l WHERE l.worker_id=w.worker_id AND l.status='active' AND l.expires_at>?)<w.max_concurrency AND NOT EXISTS(SELECT 1 FROM compute_worker_leases l WHERE l.job_id=? AND l.status='active')"
+        ).bind(leaseId, jobId, jobId, timestamp, expiresAt, workerId, timestamp, timestamp, jobId),
         env.STATE_DB.prepare(
           "INSERT INTO compute_worker_events(event_id,worker_id,event_type,payload_json,occurred_at) SELECT ?,worker_id,'lease_created',json_object('leaseId',lease_id,'jobId',job_id,'generation',generation),? FROM compute_worker_leases WHERE lease_id=? AND changes()>0"
         ).bind(id(), timestamp, leaseId),

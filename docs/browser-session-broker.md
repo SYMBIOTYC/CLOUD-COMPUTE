@@ -52,3 +52,10 @@ The original D1-backed broker source was merged in PR #35 but was not deployed. 
 The current runner binds x11vnc and noVNC to loopback only. Do not expose either through a public tunnel. Public remote viewing requires an authenticated RFB-to-WebSocket transport and Cloudflare Access protection.
 
 Before broad public rollout, implement run cancellation and active desktop teardown on stop, reclaim abandoned `starting` sessions, add user identity/quotas, and verify the full deployed OIDC handshake end to end.
+
+
+## Public session creation gate
+
+Public creation is fail-closed. The Worker returns `503 session_creation_disabled` unless `SESSION_CREATE_ENABLED = "true"` is explicitly configured. Keep it false until the website has verified user identity and an abuse-control challenge or equivalent server-side admission control. CORS is not authentication and must not be used as the admission boundary.
+
+Runner OIDC claim and heartbeat routes remain independently available for integration verification while public creation is disabled.

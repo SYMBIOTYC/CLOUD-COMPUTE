@@ -53,6 +53,18 @@ export function validateCreateSessionBody(body) {
   return null;
 }
 
+export function validateTestSeedBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)
+      || Object.keys(body).length !== 3
+      || !Object.hasOwn(body, "runId")
+      || !Object.hasOwn(body, "runAttempt")
+      || !Object.hasOwn(body, "ttlSeconds")) return "invalid_body";
+  if (!Number.isSafeInteger(body.runId) || body.runId < 1) return "invalid_run_id";
+  if (!Number.isSafeInteger(body.runAttempt) || body.runAttempt < 1) return "invalid_run_attempt";
+  if (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 60 || body.ttlSeconds > 600) return "invalid_ttl";
+  return null;
+}
+
 export function sessionCreateFailureStatus(result) {
   if (result?.error === "queue_full" || result?.error === "rate_limited") return 429;
   return Number.isInteger(result?.status) ? result.status : 503;
@@ -143,6 +155,26 @@ export async function handleBrowserSessionRequest(request, env) {
       return response;
     }
     return json({ ok: true, session: created.record, reused: created.reused }, created.reused ? 200 : 202);
+  }
+
+
+  if (request.method === "POST" && url.pathname === "/v1/browser-sessions/test-seed") {
+    if (env.SESSION_TEST_SEED_ENABLED !== "true") {
+      return json({ ok: false, error: "test_seed_disabled" }, 404);
+    }
+    if (!await runnerAuthorized(request, env)) return json({ ok: false, error: "unauthorized_runner" }, 401);
+    let body;
+    try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+    const invalid = validateTestSeedBody(body);
+    if (invalid) return json({ ok: false, error: invalid }, 400);
+    const result = await storeRequest(env, "/sessions/test-seed", "POST", {
+      id: crypto.randomUUID(),
+      runId: body.runId,
+      runAttempt: body.runAttempt,
+      ttlSeconds: body.ttlSeconds,
+    });
+    if (!result.ok) return json(result, result.status || 503);
+    return json({ ok: true, session: result.session, reused: result.reused }, result.reused ? 200 : 201);
   }
 
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions/claim") {

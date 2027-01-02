@@ -140,6 +140,19 @@ async function storeRequest(env, path, method = "GET", body) {
   return response.json();
 }
 
+function publicSessionRecord(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return record;
+  const { userKey: _userKey, ...publicRecord } = record;
+  return publicRecord;
+}
+
+function stripPrivateSessionKey(result) {
+  if (!result || typeof result !== "object") return result;
+  if (result.session) result.session = publicSessionRecord(result.session);
+  if (result.record) result.record = publicSessionRecord(result.record);
+  return result;
+}
+
 export async function handleBrowserSessionRequest(request, env) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/v1/browser-sessions")) return null;
@@ -181,7 +194,7 @@ export async function handleBrowserSessionRequest(request, env) {
       }
       return response;
     }
-    return json({ ok: true, session: created.record, reused: created.reused }, created.reused ? 200 : 202);
+    return json({ ok: true, session: publicSessionRecord(created.record), reused: created.reused }, created.reused ? 200 : 202);
   }
 
 
@@ -206,7 +219,7 @@ export async function handleBrowserSessionRequest(request, env) {
 
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions/claim") {
     if (!await runnerAuthorized(request, env)) return json({ ok: false, error: "unauthorized_runner" }, 401);
-    const result = await storeRequest(env, "/sessions/claim", "POST", {});
+    const result = stripPrivateSessionKey(await storeRequest(env, "/sessions/claim", "POST", {}));
     return json(result, result.ok ? 200 : 503);
   }
 
@@ -216,7 +229,7 @@ export async function handleBrowserSessionRequest(request, env) {
 
   // The unguessable session UUID is the capability for reading/stopping that one session.
   if (request.method === "GET" && !action) {
-    const result = await storeRequest(env, `/sessions/${id}`);
+    const result = stripPrivateSessionKey(await storeRequest(env, `/sessions/${id}`));
     return json(result, result.ok ? 200 : result.error === "session_not_found" ? 404 : 503);
   }
 

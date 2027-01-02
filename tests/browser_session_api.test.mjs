@@ -236,6 +236,8 @@ test("verified Access user can enqueue with the stored owner represented only by
     assert.equal(response.status, 202);
     assert.equal(response.headers.get("access-control-allow-origin"), "https://spineanimator.github.io");
     assert.equal(response.headers.get("access-control-allow-credentials"), "true");
+    const result = await response.clone().json();
+    assert.equal("userKey" in result.session, false);
     const expectedUserKey = createHash("sha256").update("cloudflare-access:access-user-verified-42").digest("hex");
     assert.equal(stored.userKey, expectedUserKey);
     assert.equal(stored.ttlSeconds, 600);
@@ -298,4 +300,37 @@ test("GET session endpoint bootstraps Access login and returns no user details",
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("session status response omits the private user ownership hash", async () => {
+  const session = {
+    id: "11111111-1111-4111-8111-111111111111",
+    userKey: "a".repeat(64),
+    status: "queued",
+    ttlSeconds: 600,
+  };
+  const storeStub = {
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/sessions/11111111-1111-4111-8111-111111111111") {
+        return new Response(JSON.stringify({ ok: true, session: { ...session } }));
+      }
+      if (url.pathname === "/sessions/claim") {
+        return new Response(JSON.stringify({ ok: true, session: { ...session } }));
+      }
+      return new Response(JSON.stringify({ ok: false, error: "not_found" }), { status: 404 });
+    },
+  };
+  const env = {
+    SESSION_STORE: { idFromName: () => "registry", get: () => storeStub },
+    SESSION_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
+    SESSION_GITHUB_REPOSITORY: "SYMBIOTYC/UBUNTU-RUNNER",
+    SESSION_GITHUB_WORKFLOW_REF: "SYMBIOTYC/UBUNTU-RUNNER/.github/workflows/linux-browser-desktop.yml@refs/heads/main",
+    SESSION_GITHUB_SUBJECT: "repo:SYMBIOTYC@312847722/UBUNTU-RUNNER@1520372582:ref:refs/heads/main",
+  };
+  const statusResponse = await broker.fetch(new Request(`https://broker.example/v1/browser-sessions/${session.id}`), env);
+  assert.equal(statusResponse.status, 200);
+  const statusBody = await statusResponse.json();
+  assert.equal("userKey" in statusBody.session, false);
 });

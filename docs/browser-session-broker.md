@@ -85,7 +85,7 @@ A dedicated Access application is provisioned for the exact path `api.symbiotyc.
 
 The Access application is path-scoped. Do not replace it with the Worker-level Protect this Worker setting: that would also protect the Runner's `/claim` and heartbeat routes and interfere with its pinned GitHub Actions OIDC requests. Cloudflare supports hostname/path-scoped Access applications; see the [Workers Access configuration](https://developers.cloudflare.com/workers/configuration/cloudflare-access/).
 
-The Worker independently validates the `Cf-Access-Jwt-Assertion` header injected by Access. It verifies the RS256 signature against the team's Access JWKS, exact issuer and audience, token time claims, non-empty `sub`, and valid `email`. The Worker stores only a SHA-256 hash of the stable subject for quotas; raw email and subject are not written into session records.
+The Worker independently validates the `Cf-Access-Jwt-Assertion` header injected by Access. It verifies the RS256 signature against the team's Access JWKS, exact issuer and audience, token time claims, non-empty `sub`, and valid `email`. The Worker stores only a SHA-256 hash of the stable subject for quotas; raw email and subject are not written into session records. The hash is not returned in browser create/status responses or sent to the Runner.
 
 The login/bootstrap endpoint is `GET https://api.symbiotyc.net/v1/browser-sessions`. Open it as a top-level browser navigation to complete Access login; it returns `{ok:true, authenticated:true}` only after validating the Access assertion and creates no session. Then the website can call:
 

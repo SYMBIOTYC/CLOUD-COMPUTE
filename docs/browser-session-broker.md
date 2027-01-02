@@ -15,6 +15,22 @@ A separate Cloudflare Worker for short-lived Ubuntu desktop sessions. It does no
 
 The session UUID is a bearer capability for status/stop operations. Keep it private and do not place it in public logs or analytics.
 
+## Authorized CI/CD orchestrator
+
+The master orchestrator is `vladleopold/ci-cd`. Its manual workflow `ubuntu-browser-session.yml` obtains a GitHub Actions OIDC token with audience `symbiotyc-browser-session-broker` and calls:
+
+- `POST /v1/browser-sessions/controller-create` — creates a queued session. This route accepts only the exact `workflow_dispatch` identity pinned below; it does not use Cloudflare Access because it is a workload-to-workload endpoint.
+- The orchestrator then creates a short-lived GitHub App installation token scoped to `SYMBIOTYC/UBUNTU-RUNNER` and `Actions: write`, and dispatches the canonical Runner without sending a session UUID in the dispatch payload.
+- The Runner uses its independent OIDC identity to claim the oldest queued session and to send heartbeats. The App token never leaves the orchestrator.
+
+The controller identity is pinned to repository ID `1309750444`, repository `vladleopold/ci-cd`, branch `refs/heads/main`, workflow ref `vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main`, exact default subject `repo:vladleopold/ci-cd:ref:refs/heads/main`, audience `symbiotyc-browser-session-broker`, and event `workflow_dispatch` only. The verifier also checks the numeric `repository_id` claim. The existing Runner pin remains separate and unchanged.
+
+## Session lifetime
+
+The Broker and Durable Object accept at most 21,600 seconds (six hours). A newly queued request has a 15-minute queue deadline; its requested TTL begins when the Runner atomically claims it. The Runner job timeout is 360 minutes. The controller defaults to a six-hour session; one hour remains selectable.
+
+The six-hour limit does not alter the public admission gates. The human Access-gated `POST /v1/browser-sessions` endpoint remains disabled unless both production flags are explicitly enabled. A controller token is not a human identity and does not enable public creation.
+
 ## Canonical Runner identity
 
 The canonical Runner is the organization-owned, non-fork repository [`SYMBIOTYC/UBUNTU-RUNNER`](https://github.com/SYMBIOTYC/UBUNTU-RUNNER). The previous `vladleopold/ci-cd` repository is retained as a historical prototype and is no longer trusted by the deployed Broker.

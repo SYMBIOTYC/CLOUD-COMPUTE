@@ -167,3 +167,20 @@ The separate test-seed route is also fail-closed. `SESSION_TEST_SEED_ENABLED` de
 ## Separate Control Plane OIDC probe
 
 The read-only Control Plane OIDC probe is independent of the Browser Session Broker. Its simplified workflow successfully obtained a JWT and read the Worker Registry in runs [`53116511969`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116511969) and [`53116619296`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116619296). The response was valid with `worker_count=0`; no organization membership, organization Actions policy or Cloudflare trust changes were required.
+
+
+## Live CI/CD launch verification — 2027-01-02
+
+- Broker production version: `11` (`3933ad1f-f926-4bf0-a544-2d9bdd759449`).
+- Broker production deployment: `3869fd72-bce4-40bc-88d9-2c9e085748b8` (100% traffic).
+- Orchestrator run: [`vladleopold/ci-cd` run 53282707384](https://github.com/vladleopold/ci-cd/actions/runs/53282707384) — completed successfully.
+- Canonical Runner run: [`SYMBIOTYC/UBUNTU-RUNNER` run 53282726544](https://github.com/SYMBIOTYC/UBUNTU-RUNNER/actions/runs/53282726544) — dispatched by the GitHub App and currently running.
+- Runner successfully claimed the queued session and sent the `running` heartbeat. Xvfb/XFCE, loopback-only x11vnc/noVNC and Chromium startup steps passed; the browser lifecycle step remains active until session stop/expiry.
+- GitHub App installation uses `Actions: write` and `Metadata: read`; the workflow requests a short-lived installation token scoped to repository `SYMBIOTYC/UBUNTU-RUNNER`. The token is not passed to the Runner.
+- The controller calls the Worker through its workers.dev hostname because `api.symbiotyc.net` is gated by Cloudflare Access. A request without GitHub OIDC to the controller endpoint returns `401 unauthorized_controller`. Public human session creation remains `503 session_creation_disabled`; the custom API hostname continues to redirect unauthenticated users to Access.
+
+### Desktop exposure boundary
+
+The current Runner starts x11vnc with `-localhost` and websockify bound to `127.0.0.1:6080`. No VNC port or unauthenticated noVNC endpoint is exposed publicly. A separate Cloudflare Access-protected WebSocket relay from the ephemeral GitHub Runner to a browser viewer is not yet deployed. Consequently, the VM and browser are running, but there is not yet an external interactive desktop URL; do not publish the loopback VNC listener or describe it as remotely viewable.
+
+The Runner job was started at `2027-01-02T10:09:45Z`; the Broker claim completed at `2027-01-02T10:09:52Z`. The requested session TTL is 21,600 seconds. The GitHub-hosted job timeout is 360 minutes, so the executor timeout is the effective upper bound for this run.

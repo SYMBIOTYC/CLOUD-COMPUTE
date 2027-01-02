@@ -8,6 +8,7 @@ import {
   validateTestSeedBody,
   validateHeartbeatBody,
   sessionCreateFailureStatus,
+  controllerOidcOptions,
 } from "../services/browser-session/broker.mjs";
 
 test("session creation accepts bounded TTL and UUID idempotency key without a bearer token", () => {
@@ -131,4 +132,51 @@ test("test session seed requires the pinned Runner OIDC identity", async () => {
   }), { SESSION_TEST_SEED_ENABLED: "true", SESSION_STORE: {} });
   assert.equal(response.status, 401);
   assert.equal((await response.json()).error, "unauthorized_runner");
+});
+
+
+test("controller OIDC options are separate from the Runner identity", () => {
+  const base = {
+    SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-controller",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
+    SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/browser-session-controller.yml@refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main",
+  };
+  assert.deepEqual(controllerOidcOptions(base), {
+    audience: base.SESSION_CONTROLLER_OIDC_AUDIENCE,
+    repository: base.SESSION_CONTROLLER_GITHUB_REPOSITORY,
+    ref: "refs/heads/main",
+    workflowRef: base.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF,
+    subject: base.SESSION_CONTROLLER_GITHUB_SUBJECT,
+  });
+  assert.equal(controllerOidcOptions({ ...base, SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "" }), null);
+});
+
+test("controller session creation is rejected without controller OIDC", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions/controller", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      ttlSeconds: 600,
+      idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+    }),
+  }), {
+    SESSION_STORE: {},
+    SESSION_CONTROLLER_CREATE_ENABLED: "true",
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).error, "unauthorized_controller");
+});
+
+test("controller session creation remains disabled unless explicitly enabled", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions/controller", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      ttlSeconds: 600,
+      idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+    }),
+  }), { SESSION_STORE: {}, SESSION_CONTROLLER_CREATE_ENABLED: "false" });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, "controller_creation_disabled");
 });

@@ -105,8 +105,31 @@ export function runnerOidcOptions(env) {
   };
 }
 
+export function tunnelOidcOptions(env) {
+  if (!env.SESSION_TUNNEL_OIDC_AUDIENCE
+      || !env.SESSION_GITHUB_REPOSITORY
+      || !env.SESSION_GITHUB_WORKFLOW_REF
+      || !env.SESSION_GITHUB_SUBJECT
+      || !env.SESSION_GITHUB_REPOSITORY_ID) return null;
+  return {
+    audience: env.SESSION_TUNNEL_OIDC_AUDIENCE,
+    repository: env.SESSION_GITHUB_REPOSITORY,
+    repositoryId: env.SESSION_GITHUB_REPOSITORY_ID,
+    ref: "refs/heads/main",
+    workflowRef: env.SESSION_GITHUB_WORKFLOW_REF,
+    subject: env.SESSION_GITHUB_SUBJECT,
+    allowedEvents: ["workflow_dispatch"],
+  };
+}
+
 async function runnerAuthorized(request, env) {
   const options = runnerOidcOptions(env);
+  if (!options) return false;
+  return verifyGitHubActionsOidc(bearer(request), options);
+}
+
+async function tunnelAuthorized(request, env) {
+  const options = tunnelOidcOptions(env);
   if (!options) return false;
   return verifyGitHubActionsOidc(bearer(request), options);
 }
@@ -186,6 +209,19 @@ export async function handleBrowserSessionRequest(request, env) {
     const authenticated = await browserUserIdentity(request, env);
     if (authenticated.error) return json({ ok: false, error: authenticated.error }, authenticated.status);
     return json({ ok: true, authenticated: true });
+  }
+
+  // A distinct audience and immutable Runner identity release the Tunnel credential
+  // only to the canonical manually-dispatched desktop workflow.
+  if (url.pathname === "/v1/browser-sessions/tunnel-token") {
+    if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+    if (!await tunnelAuthorized(request, env)) {
+      return json({ ok: false, error: "unauthorized_tunnel_request" }, 401);
+    }
+    if (typeof env.DESKTOP_TUNNEL_TOKEN !== "string" || !env.DESKTOP_TUNNEL_TOKEN) {
+      return json({ ok: false, error: "tunnel_token_unavailable" }, 503);
+    }
+    return json({ ok: true, token: env.DESKTOP_TUNNEL_TOKEN });
   }
 
   // Only the exact, dispatch-only CI/CD workflow may enqueue an orchestrated session.

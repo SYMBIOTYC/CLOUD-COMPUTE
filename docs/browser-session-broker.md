@@ -8,6 +8,7 @@ A separate Cloudflare Worker for short-lived Ubuntu desktop sessions. It does no
 
 - `POST /v1/browser-sessions` — enqueue a session. Requires a valid Cloudflare Access user JWT and accepts exactly `ttlSeconds` (60–21,600) and a UUID `idempotencyKey`. It remains disabled unless both production feature gates are explicitly enabled.
 - `POST /v1/browser-sessions/claim` — the canonical Runner claims the oldest queued session using GitHub Actions OIDC.
+- `POST /v1/browser-sessions/tunnel-token` — returns the Cloudflare Tunnel credential only to the canonical Runner workflow, using a separate OIDC audience, immutable repository ID/subject, exact workflow ref and `workflow_dispatch` event. The response is `no-store`; the credential is held only as a Cloudflare Worker secret.
 - `POST /v1/browser-sessions/test-seed` — creates a marked, starting-state test session for one workflow run attempt. Requires the pinned Runner OIDC identity and `SESSION_TEST_SEED_ENABLED=true`; this flag is disabled in production.
 - `GET /v1/browser-sessions/{id}` — read one session using its unguessable UUID capability.
 - `POST /v1/browser-sessions/{id}/heartbeat` — runner lifecycle update authenticated with GitHub Actions OIDC.
@@ -52,7 +53,7 @@ repo:SYMBIOTYC@312847722/UBUNTU-RUNNER@1520372582:ref:refs/heads/main
 SYMBIOTYC/UBUNTU-RUNNER/.github/workflows/linux-browser-desktop.yml@refs/heads/main
 ```
 
-The deployed Worker verifies GitHub's OIDC signature against GitHub JWKS and pins issuer, audience, repository, immutable subject, branch, workflow ref, event type and token lifetime. No static bearer token, PAT or GitHub dispatch token is stored in the Runner repository.
+The deployed Worker verifies GitHub's OIDC signature against GitHub JWKS and pins issuer, audience, repository, immutable subject, numeric repository ID, branch, workflow ref, event type and token lifetime. The tunnel-token audience is separate (`symbiotyc-desktop-tunnel-token`) and permits only `workflow_dispatch`. No static bearer token, PAT, Cloudflare Tunnel token or GitHub dispatch token is stored in the Runner repository.
 
 ## Current integration verification
 
@@ -181,6 +182,12 @@ The read-only Control Plane OIDC probe is independent of the Browser Session Bro
 
 ### Desktop exposure boundary
 
-The current Runner starts x11vnc with `-localhost` and websockify bound to `127.0.0.1:6080`. No VNC port or unauthenticated noVNC endpoint is exposed publicly. A separate Cloudflare Access-protected WebSocket relay from the ephemeral GitHub Runner to a browser viewer is not yet deployed. Consequently, the VM and browser are running, but there is not yet an external interactive desktop URL; do not publish the loopback VNC listener or describe it as remotely viewable.
+The Runner starts x11vnc with `-localhost` and websockify bound to `127.0.0.1:6080`. The public host is not a raw VNC listener: a remote-managed Cloudflare Tunnel named `ubuntu-time-desktop` routes `desktop.symbiotyc.net` to `http://127.0.0.1:6080`, and the tunnel origin requires Cloudflare Access. A proxied DNS CNAME points the host to the tunnel. The Access application `SYMBIOTYC Ubuntu Remote Desktop` allows only the designated account owner and has a 12-hour Access session.
 
-The Runner job was started at `2027-01-02T10:09:45Z`; the Broker claim completed at `2027-01-02T10:09:52Z`. The requested session TTL is 21,600 seconds. The GitHub-hosted job timeout is 360 minutes, so the executor timeout is the effective upper bound for this run.
+The credential delivery path is separate from the human Access policy. The Broker source now defines `POST /v1/browser-sessions/tunnel-token`, which verifies GitHub's signed OIDC token against the dedicated audience `symbiotyc-desktop-tunnel-token`, canonical Runner repository ID `1520372582`, immutable subject, branch, exact workflow ref and `workflow_dispatch` event. It is designed to return the Cloudflare Tunnel token from a Worker secret binding only after that verification. The Runner workflow is updated to start `cloudflared` with the token in its environment, wait for the local connector readiness endpoint and stop the connector on job completion. The token is not a workflow argument or printed output.
+
+**Deployment gate:** the source tests pass locally, but the new Broker endpoint and secret binding are not yet deployed. Until the new Worker version and secret are provider-verified, do not dispatch the new tunnel-enabled Runner workflow and do not describe the viewer as operational.
+
+The intended browser URL is `https://desktop.symbiotyc.net/vnc.html?autoconnect=true&resize=remote`. It is not considered operational until a new Runner session connects the tunnel and external checks confirm an Access challenge for unauthenticated requests and a successful authenticated noVNC/WebSocket session.
+
+The pre-existing Runner run `53282726544` started before tunnel integration was added. It cannot acquire the connector retroactively, so it remains loopback-only until its expiry. A new orchestrator dispatch is required to activate the Access-protected viewer.

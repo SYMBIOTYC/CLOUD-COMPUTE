@@ -54,6 +54,10 @@ jobs:
         shell: bash
         run: node --test tests/browser_session_api.test.mjs
 
+      - name: Run browser session tunnel credential tests
+        shell: bash
+        run: node --test tests/browser_session_tunnel.test.mjs
+
       - name: Run Cloudflare Access user JWT tests
         shell: bash
         run: node --test tests/cloudflare_access.test.mjs

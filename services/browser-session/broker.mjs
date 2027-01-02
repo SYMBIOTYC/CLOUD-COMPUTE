@@ -47,7 +47,7 @@ export function validateCreateSessionBody(body) {
       || Object.keys(body).length !== 2
       || !Object.hasOwn(body, "ttlSeconds")
       || !Object.hasOwn(body, "idempotencyKey")) return "invalid_body";
-  if (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 60 || body.ttlSeconds > 3600) return "invalid_ttl";
+  if (!Number.isInteger(body.ttlSeconds) || body.ttlSeconds < 60 || body.ttlSeconds > 21600) return "invalid_ttl";
   if (typeof body.idempotencyKey !== "string"
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.idempotencyKey)) {
     return "invalid_idempotency_key";
@@ -111,6 +111,29 @@ async function runnerAuthorized(request, env) {
   return verifyGitHubActionsOidc(bearer(request), options);
 }
 
+export function controllerOidcOptions(env) {
+  if (!env.SESSION_CONTROLLER_OIDC_AUDIENCE
+      || !env.SESSION_CONTROLLER_GITHUB_REPOSITORY
+      || !env.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF
+      || !env.SESSION_CONTROLLER_GITHUB_SUBJECT
+      || !env.SESSION_CONTROLLER_GITHUB_REPOSITORY_ID) return null;
+  return {
+    audience: env.SESSION_CONTROLLER_OIDC_AUDIENCE,
+    repository: env.SESSION_CONTROLLER_GITHUB_REPOSITORY,
+    ref: "refs/heads/main",
+    workflowRef: env.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF,
+    subject: env.SESSION_CONTROLLER_GITHUB_SUBJECT,
+    repositoryId: env.SESSION_CONTROLLER_GITHUB_REPOSITORY_ID,
+    allowedEvents: ["workflow_dispatch"],
+  };
+}
+
+async function controllerAuthorized(request, env) {
+  const options = controllerOidcOptions(env);
+  if (!options) return false;
+  return verifyGitHubActionsOidc(bearer(request), options);
+}
+
 async function browserUserIdentity(request, env) {
   if (!env.SESSION_ACCESS_TEAM_DOMAIN || !env.SESSION_ACCESS_AUDIENCE) {
     return { error: "session_admission_unconfigured", status: 503 };
@@ -163,6 +186,49 @@ export async function handleBrowserSessionRequest(request, env) {
     const authenticated = await browserUserIdentity(request, env);
     if (authenticated.error) return json({ ok: false, error: authenticated.error }, authenticated.status);
     return json({ ok: true, authenticated: true });
+  }
+
+  // Only the exact, dispatch-only CI/CD workflow may enqueue an orchestrated session.
+  // This endpoint does not enable or weaken the separate human Access admission route.
+  if (request.method === "POST" && url.pathname === "/v1/browser-sessions/controller-create") {
+    const options = controllerOidcOptions(env);
+    if (!options || !await controllerAuthorized(request, env)) {
+      return json({ ok: false, error: "unauthorized_controller" }, 401);
+    }
+    let body;
+    try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+    const invalid = validateCreateSessionBody(body);
+    if (invalid) return json({ ok: false, error: invalid }, 400);
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode("browser-session-controller:" + options.subject),
+    );
+    const controllerKey = [...new Uint8Array(digest)]
+      .map(byte => byte.toString(16).padStart(2, "0")).join("");
+    const created = await storeRequest(env, "/sessions/create", "POST", {
+      id: crypto.randomUUID(),
+      idempotencyKey: body.idempotencyKey,
+      ttlSeconds: body.ttlSeconds,
+      clientKey: controllerKey,
+      userKey: controllerKey,
+    });
+    if (!created.ok) {
+      const status = sessionCreateFailureStatus(created);
+      const response = json({
+        ok: false,
+        error: created.error || "session_store_error",
+        retryAfterSeconds: created.retryAfterSeconds,
+      }, status);
+      if (status === 429 && Number.isInteger(created.retryAfterSeconds)) {
+        response.headers.set("retry-after", String(created.retryAfterSeconds));
+      }
+      return response;
+    }
+    return json({
+      ok: true,
+      session: publicSessionRecord(created.record),
+      reused: created.reused,
+    }, created.reused ? 200 : 202);
   }
 
   // Session creation is gated twice and requires an independently verified human Access identity.

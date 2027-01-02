@@ -31,10 +31,10 @@ function makeStore() {
   return { store: new BrowserSessionStore({ storage }), storage };
 }
 
-const create = (id, idempotencyKey, clientKey = "a".repeat(64), userKey = "b".repeat(64)) => new Request("https://store.internal/sessions/create", {
+const create = (id, idempotencyKey, clientKey = "a".repeat(64), userKey = "b".repeat(64), ttlSeconds = 600) => new Request("https://store.internal/sessions/create", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ id, idempotencyKey, clientKey, userKey, ttlSeconds: 600 }),
+  body: JSON.stringify({ id, idempotencyKey, clientKey, userKey, ttlSeconds }),
 });
 
 test("Durable Object store atomically deduplicates concurrent idempotent creates", async () => {
@@ -48,6 +48,23 @@ test("Durable Object store atomically deduplicates concurrent idempotent creates
   assert.equal(results.filter(result => result.reused === false).length, 1);
   assert.equal(results.filter(result => result.reused === true).length, 1);
   assert.equal(results[0].record.id, results[1].record.id);
+});
+
+test("six-hour sessions receive their full TTL when the Runner claims them", async () => {
+  const { store } = makeStore();
+  const id = "12121212-1212-4212-8212-121212121212";
+  const key = "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a65";
+  const created = await store.fetch(create(id, key, "a".repeat(64), "b".repeat(64), 21600));
+  assert.equal(created.status, 201);
+  const queued = (await created.json()).record;
+  assert.equal(queued.ttlSeconds, 21600);
+
+  const claimedAt = Date.now();
+  const claim = await store.fetch(new Request("https://store.internal/sessions/claim", { method: "POST" }));
+  const session = (await claim.json()).session;
+  assert.equal(session.id, id);
+  assert.equal(session.status, "starting");
+  assert.ok(Date.parse(session.expiresAt) >= claimedAt + 21600 * 1000 - 1000);
 });
 
 test("heartbeat cannot revive a terminal session", async () => {

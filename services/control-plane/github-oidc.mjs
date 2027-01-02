@@ -41,6 +41,8 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
     ref,
     workflowRef,
     subject,
+    repositoryId,
+    allowedEvents = ["push", "workflow_dispatch", "schedule"],
     jwks,
     cryptoImpl = globalThis.crypto,
     fetchImpl = globalThis.fetch,
@@ -70,9 +72,10 @@ export async function verifyGitHubActionsOidc(token, options = {}) {
         || !audienceMatches(claims.aud, audience)
         || claims.sub !== expectedSubject
         || claims.repository !== repository
+        || (repositoryId !== undefined && String(claims.repository_id) !== String(repositoryId))
         || claims.ref !== ref
         || claims.workflow_ref !== workflowRef
-        || !["push", "workflow_dispatch", "schedule"].includes(claims.event_name)
+        || !Array.isArray(allowedEvents) || !allowedEvents.includes(claims.event_name)
         || typeof issuedAt !== "number"
         || !Number.isFinite(issuedAt)
         || typeof expiresAt !== "number"

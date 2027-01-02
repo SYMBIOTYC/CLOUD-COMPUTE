@@ -5,6 +5,7 @@ import { webcrypto, createHash } from "node:crypto";
 import {
   isSessionExpired,
   runnerOidcOptions,
+  controllerOidcOptions,
   validateCreateSessionBody,
   validateTestSeedBody,
   validateHeartbeatBody,
@@ -19,6 +20,14 @@ test("session creation validator accepts a bounded TTL and UUID idempotency key"
 });
 
 test("session creation rejects unknown fields and excessive TTL", () => {
+  assert.equal(validateCreateSessionBody({
+    ttlSeconds: 21600,
+    idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+  }), null);
+  assert.equal(validateCreateSessionBody({
+    ttlSeconds: 21601,
+    idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+  }), "invalid_ttl");
   assert.equal(validateCreateSessionBody({
     ttlSeconds: 900,
     idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
@@ -106,6 +115,137 @@ test("Runner OIDC requires the exact immutable repository subject", () => {
   });
 });
 
+
+test("controller OIDC is pinned to the CI/CD orchestrator workflow", () => {
+  const base = {
+    SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
+    SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold/ci-cd:ref:refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY_ID: "1309750444",
+  };
+  assert.deepEqual(controllerOidcOptions(base), {
+    audience: base.SESSION_CONTROLLER_OIDC_AUDIENCE,
+    repository: base.SESSION_CONTROLLER_GITHUB_REPOSITORY,
+    ref: "refs/heads/main",
+    workflowRef: base.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF,
+    subject: base.SESSION_CONTROLLER_GITHUB_SUBJECT,
+    repositoryId: base.SESSION_CONTROLLER_GITHUB_REPOSITORY_ID,
+    allowedEvents: ["workflow_dispatch"],
+  });
+  assert.equal(controllerOidcOptions({ ...base, SESSION_CONTROLLER_GITHUB_SUBJECT: undefined }), null);
+});
+
+test("controller session creation rejects requests without the exact CI/CD OIDC identity", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions/controller-create", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      ttlSeconds: 21600,
+      idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+    }),
+  }), {
+    SESSION_STORE: {},
+    SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
+    SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold/ci-cd:ref:refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY_ID: "1309750444",
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).error, "unauthorized_controller");
+});
+
+test("pinned CI/CD controller OIDC can enqueue a six-hour session", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const pair = await webcrypto.subtle.generateKey({
+    name: "RSASSA-PKCS1-v1_5",
+    modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: "SHA-256",
+  }, true, ["sign", "verify"]);
+  const jwk = await webcrypto.subtle.exportKey("jwk", pair.publicKey);
+  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const header = encode({ alg: "RS256", typ: "JWT", kid: "controller-test-key" });
+  const payload = encode({
+    iss: "https://token.actions.githubusercontent.com",
+    aud: "symbiotyc-browser-session-broker",
+    sub: "repo:vladleopold/ci-cd:ref:refs/heads/main",
+    repository: "vladleopold/ci-cd",
+    repository_id: 1309750444,
+    ref: "refs/heads/main",
+    workflow_ref: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
+    event_name: "workflow_dispatch",
+    iat: now - 5,
+    nbf: now - 5,
+    exp: now + 300,
+  });
+  const signingInput = header + "." + payload;
+  const signature = await webcrypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    pair.privateKey,
+    new TextEncoder().encode(signingInput),
+  );
+  const token = signingInput + "." + Buffer.from(signature).toString("base64url");
+  const jwks = { keys: [{ ...jwk, kid: "controller-test-key", alg: "RS256", use: "sig" }] };
+
+  let stored;
+  const storeStub = {
+    async fetch(request) {
+      stored = await request.json();
+      return new Response(JSON.stringify({
+        ok: true,
+        record: {
+          id: stored.id,
+          status: "queued",
+          ttlSeconds: stored.ttlSeconds,
+          expiresAt: new Date(Date.now() + 900000).toISOString(),
+        },
+        reused: false,
+      }), { status: 201, headers: { "content-type": "application/json" } });
+    },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    assert.equal(String(url), "https://token.actions.githubusercontent.com/.well-known/jwks");
+    return new Response(JSON.stringify(jwks), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions/controller-create", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ttlSeconds: 21600,
+        idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+      }),
+    }), {
+      SESSION_STORE: {
+        idFromName: () => "browser-session-registry",
+        get: () => storeStub,
+      },
+      SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
+      SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
+      SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
+      SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold/ci-cd:ref:refs/heads/main",
+      SESSION_CONTROLLER_GITHUB_REPOSITORY_ID: "1309750444",
+    });
+    assert.equal(response.status, 202);
+    const result = await response.json();
+    assert.equal(result.ok, true);
+    assert.equal(result.session.status, "queued");
+    assert.equal(result.session.ttlSeconds, 21600);
+    assert.equal(stored.ttlSeconds, 21600);
+    assert.match(stored.userKey, /^[0-9a-f]{64}$/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("test session seed accepts only a bounded TTL and positive runner identifiers", () => {
   assert.equal(validateTestSeedBody({ runId: 123, runAttempt: 1, ttlSeconds: 600 }), null);

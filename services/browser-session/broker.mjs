@@ -123,7 +123,7 @@ async function controllerAuthorized(request, env) {
   if (!options) return false;
   return verifyGitHubActionsOidc(bearer(request), options);
 }
-\nasync function runnerAuthorized(request, env) {
+async function runnerAuthorized(request, env) {
   const options = runnerOidcOptions(env);
   if (!options) return false;
   return verifyGitHubActionsOidc(bearer(request), options);

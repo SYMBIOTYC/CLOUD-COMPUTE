@@ -6,7 +6,7 @@ A separate Cloudflare Worker for short-lived Ubuntu desktop sessions. It does no
 
 ## API contract
 
-- `POST /v1/browser-sessions` — enqueue a session. Accepts exactly `ttlSeconds` (60–3600) and a UUID `idempotencyKey`; public creation is disabled in production until website identity and admission controls are ready.
+- `POST /v1/browser-sessions/controller` — enqueue a session from the trusted `vladleopold/ci-cd` controller using its own exact GitHub OIDC identity; disabled until the controller identity is configured in the deployed Worker.\n- `POST /v1/browser-sessions` — public website enqueue route; remains disabled until website identity and admission controls are ready. Both create routes accept exactly `ttlSeconds` (60–3600) and a UUID `idempotencyKey`.
 - `POST /v1/browser-sessions/claim` — the canonical Runner claims the oldest queued session using GitHub Actions OIDC.
 - `POST /v1/browser-sessions/test-seed` — creates a marked, starting-state test session for one workflow run attempt. Requires the pinned Runner OIDC identity and `SESSION_TEST_SEED_ENABLED=true`; this flag is disabled in production.
 - `GET /v1/browser-sessions/{id}` — read one session using its unguessable UUID capability.
@@ -17,7 +17,7 @@ The session UUID is a bearer capability for status/stop operations. Keep it priv
 
 ## Canonical Runner identity
 
-The canonical Runner is the organization-owned, non-fork repository [`SYMBIOTYC/UBUNTU-RUNNER`](https://github.com/SYMBIOTYC/UBUNTU-RUNNER). The previous `vladleopold/ci-cd` repository is retained as a historical prototype and is no longer trusted by the deployed Broker.
+The architecture has two distinct GitHub principals: `vladleopold/ci-cd` is the master session controller, while `SYMBIOTYC/UBUNTU-RUNNER` is the desktop executor. They must never share an OIDC identity or workflow allowlist.
 
 - Repository ID: `1520372582`
 - Organization ID: `312847722`
@@ -37,6 +37,18 @@ SYMBIOTYC/UBUNTU-RUNNER/.github/workflows/linux-browser-desktop.yml@refs/heads/m
 ```
 
 The deployed Worker verifies GitHub's OIDC signature against GitHub JWKS and pins issuer, audience, repository, immutable subject, branch, workflow ref, event type and token lifetime. No static bearer token, PAT or GitHub dispatch token is stored in the Runner repository.
+
+## CI/CD controller identity
+
+- Repository: `vladleopold/ci-cd`
+- Workflow: `.github/workflows/browser-session-controller.yml`
+- Ref: `refs/heads/main`
+- Audience: `symbiotyc-browser-session-controller`
+- Immutable subject: `repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main`
+- Exact workflow ref: `vladleopold/ci-cd/.github/workflows/browser-session-controller.yml@refs/heads/main`
+- API: `POST /v1/browser-sessions/controller`
+
+The controller route has an independent feature flag, `SESSION_CONTROLLER_CREATE_ENABLED`, and independent OIDC environment variables. It does not weaken or replace the Runner identity. The workflow currently enqueues a session; the Runner's scheduled claim remains the executor hand-off. Immediate dispatch is not yet implemented because no GitHub App installation credential is configured for cross-repository workflow dispatch. Do not describe the current queue hand-off as instant.
 
 ## Current integration verification
 
@@ -106,3 +118,8 @@ The separate test-seed route is also fail-closed. `SESSION_TEST_SEED_ENABLED` de
 ## Separate Control Plane OIDC probe
 
 The read-only Control Plane OIDC probe is independent of the Browser Session Broker. Its simplified workflow successfully obtained a JWT and read the Worker Registry in runs [`53116511969`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116511969) and [`53116619296`](https://github.com/SYMBIOTYC/CLOUD-COMPUTE/actions/runs/53116619296). The response was valid with `worker_count=0`; no organization membership, organization Actions policy or Cloudflare trust changes were required.
+
+
+## Controller rollout status
+
+The source branch adds the controller-only OIDC endpoint, separate disabled identity configuration, and a manual workflow in `vladleopold/ci-cd`. Production remains fail-closed until the deployed Worker receives the controller identity bindings and `SESSION_CONTROLLER_CREATE_ENABLED=true` after the PR and OIDC probe pass. The existing Runner bindings and Durable Object namespace must remain unchanged.

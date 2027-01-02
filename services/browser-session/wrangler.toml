@@ -18,4 +18,10 @@ SESSION_GITHUB_SUBJECT = "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/hea
 SESSION_OIDC_AUDIENCE = "symbiotyc-browser-session-broker"
 SESSION_CORS_ORIGINS = "https://spineanimator.github.io,https://symbiotyc.github.io"
 SESSION_CREATE_ENABLED = "false"
-SESSION_TEST_SEED_ENABLED = "false"
+SESSION_TEST_SEED_ENABLED = "false"\n
+# Separate CI/CD orchestration principal. Keep disabled until production vars are verified.
+SESSION_CONTROLLER_OIDC_AUDIENCE = "symbiotyc-browser-session-controller"
+SESSION_CONTROLLER_GITHUB_REPOSITORY = "vladleopold/ci-cd"
+SESSION_CONTROLLER_GITHUB_WORKFLOW_REF = "vladleopold/ci-cd/.github/workflows/browser-session-controller.yml@refs/heads/main"
+SESSION_CONTROLLER_GITHUB_SUBJECT = "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main"
+SESSION_CONTROLLER_CREATE_ENABLED = "false"

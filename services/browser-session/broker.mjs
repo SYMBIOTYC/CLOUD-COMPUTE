@@ -150,6 +150,32 @@ export async function handleBrowserSessionRequest(request, env) {
   if (!url.pathname.startsWith("/v1/browser-sessions")) return null;
   if (!env.SESSION_STORE) return json({ ok: false, error: "session_store_unavailable" }, 503);
 
+  // Dedicated controller principal; this endpoint is separate from public website creation.
+  if (request.method === "POST" && url.pathname === "/v1/browser-sessions/controller") {
+    if (env.SESSION_CONTROLLER_CREATE_ENABLED !== "true") {
+      return json({ ok: false, error: "controller_creation_disabled" }, 503);
+    }
+    if (!await controllerAuthorized(request, env)) {
+      return json({ ok: false, error: "unauthorized_controller" }, 401);
+    }
+    let body;
+    try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
+    const invalid = validateCreateSessionBody(body);
+    if (invalid) return json({ ok: false, error: invalid }, 400);
+    const id = crypto.randomUUID();
+    const created = await storeRequest(env, "/sessions/create", "POST", {
+      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds,
+      clientKey: "controller:" + env.SESSION_CONTROLLER_GITHUB_REPOSITORY,
+    });
+    if (!created.ok) {
+      const status = sessionCreateFailureStatus(created);
+      const response = json({ ok: false, error: created.error || "session_store_error", retryAfterSeconds: created.retryAfterSeconds }, status);
+      if (status === 429 && Number.isInteger(created.retryAfterSeconds)) response.headers.set("retry-after", String(created.retryAfterSeconds));
+      return response;
+    }
+    return json({ ok: true, session: created.record, reused: created.reused }, created.reused ? 200 : 202);
+  }
+
   // Public session creation uses a bounded queue and UUID capability IDs; no static bearer secret.
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions") {
     if (env.SESSION_CREATE_ENABLED !== "true") {

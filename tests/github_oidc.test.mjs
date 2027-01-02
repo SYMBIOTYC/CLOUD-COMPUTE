@@ -72,6 +72,26 @@ test("rejects a token issued to another workflow", async () => {
   assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
 });
 
+test("enforces an explicitly restricted OIDC event allowlist", async () => {
+  const pushed = await signedToken({ event_name: "push" });
+  assert.equal(await verifyGitHubActionsOidc(pushed.token, {
+    ...EXPECTED,
+    allowedEvents: ["workflow_dispatch"],
+    jwks: pushed.jwks,
+    cryptoImpl: webcrypto,
+    nowSeconds: 1796280000,
+  }), false);
+
+  const dispatched = await signedToken({ event_name: "workflow_dispatch" });
+  assert.equal(await verifyGitHubActionsOidc(dispatched.token, {
+    ...EXPECTED,
+    allowedEvents: ["workflow_dispatch"],
+    jwks: dispatched.jwks,
+    cryptoImpl: webcrypto,
+    nowSeconds: 1796280000,
+  }), true);
+});
+
 test("rejects expired tokens", async () => {
   const signed = await signedToken({ exp: 1796279999 });
   assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);

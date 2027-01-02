@@ -6,7 +6,7 @@ A separate Cloudflare Worker for short-lived Ubuntu desktop sessions. It does no
 
 ## API contract
 
-- `POST /v1/browser-sessions` — enqueue a session. Requires a valid Cloudflare Access user JWT and accepts exactly `ttlSeconds` (60–3600) and a UUID `idempotencyKey`. It remains disabled unless both production feature gates are explicitly enabled.
+- `POST /v1/browser-sessions` — enqueue a session. Requires a valid Cloudflare Access user JWT and accepts exactly `ttlSeconds` (60–21,600) and a UUID `idempotencyKey`. It remains disabled unless both production feature gates are explicitly enabled.
 - `POST /v1/browser-sessions/claim` — the canonical Runner claims the oldest queued session using GitHub Actions OIDC.
 - `POST /v1/browser-sessions/test-seed` — creates a marked, starting-state test session for one workflow run attempt. Requires the pinned Runner OIDC identity and `SESSION_TEST_SEED_ENABLED=true`; this flag is disabled in production.
 - `GET /v1/browser-sessions/{id}` — read one session using its unguessable UUID capability.
@@ -19,7 +19,7 @@ The session UUID is a bearer capability for status/stop operations. Keep it priv
 
 The master orchestrator is `vladleopold/ci-cd`. Its manual workflow `ubuntu-browser-session.yml` obtains a GitHub Actions OIDC token with audience `symbiotyc-browser-session-broker` and calls:
 
-- `POST /v1/browser-sessions/controller-create` — creates a queued session. This route accepts only the exact `workflow_dispatch` identity pinned below; it does not use Cloudflare Access because it is a workload-to-workload endpoint.
+- `POST /v1/browser-sessions/controller-create` — creates a queued session. The orchestrator calls this route through `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`, because the custom `api.symbiotyc.net` hostname is gated by Cloudflare Access. The Worker accepts only the exact `workflow_dispatch` OIDC identity pinned below; `workers.dev` is not an authentication boundary.
 - The orchestrator then creates a short-lived GitHub App installation token scoped to `SYMBIOTYC/UBUNTU-RUNNER` and `Actions: write`, and dispatches the canonical Runner without sending a session UUID in the dispatch payload.
 - The Runner uses its independent OIDC identity to claim the oldest queued session and to send heartbeats. The App token never leaves the orchestrator.
 
@@ -33,7 +33,7 @@ The six-hour limit does not alter the public admission gates. The human Access-g
 
 ## Canonical Runner identity
 
-The canonical Runner is the organization-owned, non-fork repository [`SYMBIOTYC/UBUNTU-RUNNER`](https://github.com/SYMBIOTYC/UBUNTU-RUNNER). The previous `vladleopold/ci-cd` repository is retained as a historical prototype and is no longer trusted by the deployed Broker.
+The canonical Runner is the organization-owned, non-fork repository [`SYMBIOTYC/UBUNTU-RUNNER`](https://github.com/SYMBIOTYC/UBUNTU-RUNNER). `vladleopold/ci-cd` is the master session orchestrator. Its OIDC trust is separate from the Runner identity and does not replace the Runner's claim/heartbeat identity.
 
 - Repository ID: `1520372582`
 - Organization ID: `312847722`
@@ -79,7 +79,7 @@ The earlier lifecycle E2E run [`53115096857`](https://github.com/vladleopold/ci-
 - The workflow is present on the default branch. The first real `event=schedule` run is still required before the cadence can be marked operational.
 - GitHub documents that scheduled runs may be delayed or dropped during high load and that schedules execute only from the default branch ([GitHub Actions event documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). The repository is non-fork and the workflow is on `main`, but its first scheduled event has not yet been observed; do not promise a five-minute queue wait until the event appears.
 
-The Runner reads `SESSION_BROKER_URL` from the repository variable when present and otherwise uses `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The canonical website-facing API hostname is `https://api.symbiotyc.net`; it is attached to the same Worker as a custom domain. The Runner continues to use its existing workers.dev URL. These URLs are public configuration, not secrets.
+The Runner reads `SESSION_BROKER_URL` from the repository variable when present and otherwise uses `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The CI/CD orchestrator uses the same workers.dev host for its OIDC-only controller route. The canonical website-facing API hostname is `https://api.symbiotyc.net`; it is attached to the same Worker as a custom domain and remains gated by Cloudflare Access. These URLs are public configuration, not secrets.
 
 ## User admission and access boundary
 
@@ -123,7 +123,7 @@ Before enabling creation, test the real Access login from `https://symbiotyc.net
 
 ### Admission limits
 
-- TTL: 60–3600 seconds; request body rejects all unknown fields.
+- TTL: 60–21,600 seconds (up to six hours); request body rejects all unknown fields.
 - Maximum two non-terminal sessions per authenticated user (`queued`, `starting`, `running`, or `stopping`).
 - Maximum five accepted creates per 15 minutes per authenticated user.
 - Maximum five queued sessions globally.

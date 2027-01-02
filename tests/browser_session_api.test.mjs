@@ -121,7 +121,8 @@ test("controller OIDC is pinned to the CI/CD orchestrator workflow", () => {
     SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
     SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
     SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
-    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold/ci-cd:ref:refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY_ID: "1309750444",
   };
   assert.deepEqual(controllerOidcOptions(base), {
     audience: base.SESSION_CONTROLLER_OIDC_AUDIENCE,
@@ -129,6 +130,7 @@ test("controller OIDC is pinned to the CI/CD orchestrator workflow", () => {
     ref: "refs/heads/main",
     workflowRef: base.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF,
     subject: base.SESSION_CONTROLLER_GITHUB_SUBJECT,
+    repositoryId: base.SESSION_CONTROLLER_GITHUB_REPOSITORY_ID,
     allowedEvents: ["workflow_dispatch"],
   });
   assert.equal(controllerOidcOptions({ ...base, SESSION_CONTROLLER_GITHUB_SUBJECT: undefined }), null);
@@ -147,7 +149,8 @@ test("controller session creation rejects requests without the exact CI/CD OIDC 
     SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
     SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
     SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
-    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold/ci-cd:ref:refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY_ID: "1309750444",
   });
   assert.equal(response.status, 401);
   assert.equal((await response.json()).error, "unauthorized_controller");

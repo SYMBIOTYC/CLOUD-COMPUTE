@@ -61,9 +61,7 @@ export class BrowserSessionStore {
           status: "starting",
           createdAt: now,
           claimedAt: now,
-          // Queued requests expire after 15 minutes; the requested TTL starts on claim.
-          expiresAt: new Date(nowMs + 15 * 60 * 1000).toISOString(),
-          ttlSeconds: body.ttlSeconds,
+          expiresAt: new Date(nowMs + body.ttlSeconds * 1000).toISOString(),
           startedAt: null,
           stoppedAt: null,
           workflowRunId: body.runId,
@@ -123,7 +121,9 @@ export class BrowserSessionStore {
           userKey: body.userKey,
           status: "queued",
           createdAt: now,
-          expiresAt: new Date(nowMs + body.ttlSeconds * 1000).toISOString(),
+          // Queued requests expire after 15 minutes; the requested TTL starts on claim.
+          expiresAt: new Date(nowMs + 15 * 60 * 1000).toISOString(),
+          ttlSeconds: body.ttlSeconds,
           startedAt: null,
           stoppedAt: null,
           workflowRunId: null,

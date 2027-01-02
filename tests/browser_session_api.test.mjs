@@ -5,6 +5,7 @@ import { webcrypto, createHash } from "node:crypto";
 import {
   isSessionExpired,
   runnerOidcOptions,
+  controllerOidcOptions,
   validateCreateSessionBody,
   validateTestSeedBody,
   validateHeartbeatBody,
@@ -19,6 +20,14 @@ test("session creation validator accepts a bounded TTL and UUID idempotency key"
 });
 
 test("session creation rejects unknown fields and excessive TTL", () => {
+  assert.equal(validateCreateSessionBody({
+    ttlSeconds: 21600,
+    idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+  }), null);
+  assert.equal(validateCreateSessionBody({
+    ttlSeconds: 21601,
+    idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+  }), "invalid_ttl");
   assert.equal(validateCreateSessionBody({
     ttlSeconds: 900,
     idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
@@ -106,6 +115,43 @@ test("Runner OIDC requires the exact immutable repository subject", () => {
   });
 });
 
+
+test("controller OIDC is pinned to the CI/CD orchestrator workflow", () => {
+  const base = {
+    SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
+    SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main",
+  };
+  assert.deepEqual(controllerOidcOptions(base), {
+    audience: base.SESSION_CONTROLLER_OIDC_AUDIENCE,
+    repository: base.SESSION_CONTROLLER_GITHUB_REPOSITORY,
+    ref: "refs/heads/main",
+    workflowRef: base.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF,
+    subject: base.SESSION_CONTROLLER_GITHUB_SUBJECT,
+    allowedEvents: ["workflow_dispatch"],
+  });
+  assert.equal(controllerOidcOptions({ ...base, SESSION_CONTROLLER_GITHUB_SUBJECT: undefined }), null);
+});
+
+test("controller session creation rejects requests without the exact CI/CD OIDC identity", async () => {
+  const response = await broker.fetch(new Request("https://broker.example/v1/browser-sessions/controller-create", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      ttlSeconds: 21600,
+      idempotencyKey: "7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a61",
+    }),
+  }), {
+    SESSION_STORE: {},
+    SESSION_CONTROLLER_OIDC_AUDIENCE: "symbiotyc-browser-session-broker",
+    SESSION_CONTROLLER_GITHUB_REPOSITORY: "vladleopold/ci-cd",
+    SESSION_CONTROLLER_GITHUB_WORKFLOW_REF: "vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main",
+    SESSION_CONTROLLER_GITHUB_SUBJECT: "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main",
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).error, "unauthorized_controller");
+});
 
 test("test session seed accepts only a bounded TTL and positive runner identifiers", () => {
   assert.equal(validateTestSeedBody({ runId: 123, runAttempt: 1, ttlSeconds: 600 }), null);

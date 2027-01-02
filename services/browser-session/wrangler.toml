@@ -12,10 +12,13 @@ tag = "v1"
 new_sqlite_classes = [ "BrowserSessionStore" ]
 
 [vars]
-SESSION_GITHUB_REPOSITORY = "vladleopold/ci-cd"
-SESSION_GITHUB_WORKFLOW_REF = "vladleopold/ci-cd/.github/workflows/linux-browser-desktop.yml@refs/heads/main"
-SESSION_GITHUB_SUBJECT = "repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main"
+SESSION_GITHUB_REPOSITORY = "SYMBIOTYC/UBUNTU-RUNNER"
+SESSION_GITHUB_WORKFLOW_REF = "SYMBIOTYC/UBUNTU-RUNNER/.github/workflows/linux-browser-desktop.yml@refs/heads/main"
+SESSION_GITHUB_SUBJECT = "repo:SYMBIOTYC@312847722/UBUNTU-RUNNER@1520372582:ref:refs/heads/main"
 SESSION_OIDC_AUDIENCE = "symbiotyc-browser-session-broker"
-SESSION_CORS_ORIGINS = "https://spineanimator.github.io,https://symbiotyc.github.io"
+SESSION_CORS_ORIGINS = "https://symbiotyc.net,https://spineanimator.github.io,https://symbiotyc.github.io"
 SESSION_CREATE_ENABLED = "false"
+SESSION_ADMISSION_ENABLED = "false"
+SESSION_ACCESS_TEAM_DOMAIN = "https://falling-mountain-3235.cloudflareaccess.com"
+SESSION_ACCESS_AUDIENCE = "0820e70ccf510a3da64a731da921f67e91496bcdb083b83b7084435c3dac69ee"
 SESSION_TEST_SEED_ENABLED = "false"

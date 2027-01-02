@@ -6,7 +6,7 @@ A separate Cloudflare Worker for short-lived Ubuntu desktop sessions. It does no
 
 ## API contract
 
-- `POST /v1/browser-sessions` — enqueue a session. Accepts exactly `ttlSeconds` (60–3600) and a UUID `idempotencyKey`; public creation is disabled in production until website identity and admission controls are ready.
+- `POST /v1/browser-sessions` — enqueue a session. Requires a valid Cloudflare Access user JWT and accepts exactly `ttlSeconds` (60–3600) and a UUID `idempotencyKey`. It remains disabled unless both production feature gates are explicitly enabled.
 - `POST /v1/browser-sessions/claim` — the canonical Runner claims the oldest queued session using GitHub Actions OIDC.
 - `POST /v1/browser-sessions/test-seed` — creates a marked, starting-state test session for one workflow run attempt. Requires the pinned Runner OIDC identity and `SESSION_TEST_SEED_ENABLED=true`; this flag is disabled in production.
 - `GET /v1/browser-sessions/{id}` — read one session using its unguessable UUID capability.
@@ -63,17 +63,59 @@ The earlier lifecycle E2E run [`53115096857`](https://github.com/vladleopold/ci-
 - The workflow is present on the default branch. The first real `event=schedule` run is still required before the cadence can be marked operational.
 - GitHub documents that scheduled runs may be delayed or dropped during high load and that schedules execute only from the default branch ([GitHub Actions event documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). The repository is non-fork and the workflow is on `main`, but its first scheduled event has not yet been observed; do not promise a five-minute queue wait until the event appears.
 
-The Runner reads `SESSION_BROKER_URL` from the repository variable when present and otherwise uses `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The URL is public configuration, not a secret.
+The Runner reads `SESSION_BROKER_URL` from the repository variable when present and otherwise uses `https://symbiotyc-browser-session-broker.vladyslavchaplygin.workers.dev`. The canonical website-facing API hostname is `https://api.symbiotyc.net`; it is attached to the same Worker as a custom domain. The Runner continues to use its existing workers.dev URL. These URLs are public configuration, not secrets.
 
-## Queue and abuse controls
+## User admission and access boundary
 
-- Maximum five queued sessions at a time.
-- Maximum five accepted creation requests per 15-minute window per Cloudflare client IP.
-- The client IP is SHA-256 hashed before it is sent to the Durable Object; the raw address is not stored.
-- Idempotency keys prevent duplicate session creation on client retries.
-- TTL is limited to 60–3600 seconds.
+The server-side admission path is implemented in `broker.mjs` and `cloudflare-access.mjs`. Browser requests to `POST /v1/browser-sessions` must carry the `Cf-Access-Jwt-Assertion` header injected by Cloudflare Access. The Worker independently validates the RS256 signature against the team's Access JWKS and checks the exact issuer, app audience, token time claims, non-empty `sub`, and valid `email`. User-supplied email headers, CORS origin, client IP and unsigned JWT claims are not accepted as user identity.
 
-This is a baseline abuse-control layer, not a complete identity or billing system. For a public multi-tenant service, add user identity, quotas and an edge-level rate-limit rule before broad rollout.
+The Worker stores only `SHA-256("cloudflare-access:" + sub)` as `userKey`; raw email and subject are not written into session records. The `userKey` is used for per-user quotas and scopes the idempotency record, so one user cannot reuse another user's idempotency key to retrieve their session.
+
+### Cloudflare Access configuration
+
+A dedicated Access application is provisioned for the exact path `api.symbiotyc.net/v1/browser-sessions`:
+
+- Access application ID: `19ef8727-0947-4644-8e41-046eea9dbc64`.
+- Access team domain: `https://falling-mountain-3235.cloudflareaccess.com`.
+- JWT audience: `0820e70ccf510a3da64a731da921f67e91496bcdb083b83b7084435c3dac69ee`.
+- Identity provider: the account's Cloudflare Account login, restricted to account members.
+- Access policy: allow only the explicitly approved account identity; it is not an Everyone policy.
+- Session duration: 1 hour. The Access cookie is HttpOnly, `SameSite=None`, and scoped to `/v1/browser-sessions`.
+- `options_preflight_bypass=true`: unauthenticated OPTIONS preflight requests reach the Worker. The Worker itself validates the exact origin allowlist and returns credentialed CORS headers.
+
+The Access application is path-scoped. Do not replace it with the Worker-level Protect this Worker setting: that would also protect the Runner's `/claim` and heartbeat routes and interfere with its pinned GitHub Actions OIDC requests. Cloudflare supports hostname/path-scoped Access applications; see the [Workers Access configuration](https://developers.cloudflare.com/workers/configuration/cloudflare-access/).
+
+The Worker independently validates the `Cf-Access-Jwt-Assertion` header injected by Access. It verifies the RS256 signature against the team's Access JWKS, exact issuer and audience, token time claims, non-empty `sub`, and valid `email`. The Worker stores only a SHA-256 hash of the stable subject for quotas; raw email and subject are not written into session records.
+
+The login/bootstrap endpoint is `GET https://api.symbiotyc.net/v1/browser-sessions`. Open it as a top-level browser navigation to complete Access login; it returns `{ok:true, authenticated:true}` only after validating the Access assertion and creates no session. Then the website can call:
+
+```js
+const response = await fetch("https://api.symbiotyc.net/v1/browser-sessions", {
+  method: "POST",
+  credentials: "include",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    ttlSeconds: 900,
+    idempotencyKey: crypto.randomUUID(),
+  }),
+});
+```
+
+The site origin must be included exactly in `SESSION_CORS_ORIGINS`; `https://symbiotyc.net` is included, along with the existing GitHub Pages origins. The `symbiotyc.net` website and `api.symbiotyc.net` are same-site, which avoids depending on third-party cookies for the primary domain. GitHub Pages origins are cross-site; browser privacy settings may block third-party Access cookies, so the primary website should use the custom API hostname. Cloudflare documents the credentialed-fetch requirement and the fact that browsers omit cookies on OPTIONS preflight: [Access CORS guidance](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/cors/).
+
+Before enabling creation, test the real Access login from `https://symbiotyc.net`, a successful authenticated POST, a missing-token rejection, a wrong-audience rejection, and an unapproved-origin rejection. Do not enable either production creation gate during these tests.
+
+### Admission limits
+
+- TTL: 60–3600 seconds; request body rejects all unknown fields.
+- Maximum two non-terminal sessions per authenticated user (`queued`, `starting`, `running`, or `stopping`).
+- Maximum five accepted creates per 15 minutes per authenticated user.
+- Maximum five queued sessions globally.
+- Maximum five accepted create requests per 15-minute window per Cloudflare client IP.
+- Both `sub` and client IP are SHA-256 hashed before persistence; raw identity and address are not stored.
+- Idempotency keys are scoped by user and the same user's retries reuse the original session record.
+
+The global queue and IP rate controls remain in the Durable Object transaction. Per-user session/rate counters are evaluated and updated in the same transaction as session creation, so parallel requests cannot race past the limits.
 
 ## Persistence
 
@@ -90,16 +132,19 @@ Verified deployed settings:
 - `SESSION_GITHUB_SUBJECT=repo:SYMBIOTYC@312847722/UBUNTU-RUNNER@1520372582:ref:refs/heads/main`
 - `SESSION_GITHUB_WORKFLOW_REF=SYMBIOTYC/UBUNTU-RUNNER/.github/workflows/linux-browser-desktop.yml@refs/heads/main`
 - `SESSION_CREATE_ENABLED=false`
+- `SESSION_ADMISSION_ENABLED=false`
 - `SESSION_TEST_SEED_ENABLED=false`
+- `SESSION_ACCESS_TEAM_DOMAIN=https://falling-mountain-3235.cloudflareaccess.com`
+- `SESSION_ACCESS_AUDIENCE` is pinned to the provisioned path-scoped Access application.
 - Existing `BrowserSessionStore` Durable Object binding unchanged.
 
 The current Runner binds x11vnc and noVNC to loopback only. Do not expose either through a public tunnel. Public remote viewing requires an authenticated RFB-to-WebSocket transport and Cloudflare Access protection.
 
-Before broad public rollout, implement run cancellation and active desktop teardown on stop, reclaim abandoned `starting` sessions, add user identity/quotas, and complete website-to-runner lifecycle E2E. Keep public creation disabled until server-side identity and anti-abuse admission are in place.
+Before broader rollout, test the real browser login/CORS flow, implement run cancellation and active desktop teardown on stop, reclaim abandoned `starting` sessions, and complete website-to-runner lifecycle E2E. Keep both creation gates disabled until these checks pass.
 
 ## Public session creation gate
 
-Public creation is fail-closed. The Worker returns `503 session_creation_disabled` unless `SESSION_CREATE_ENABLED = "true"` is explicitly configured. Keep it false until the website has verified user identity and an abuse-control challenge or equivalent server-side admission control. CORS is not authentication and must not be used as the admission boundary.
+Public creation is fail-closed. The Worker returns `503 session_creation_disabled` unless both `SESSION_CREATE_ENABLED = "true"` and `SESSION_ADMISSION_ENABLED = "true"` are explicitly configured. Even with both flags set, a valid signed Cloudflare Access user JWT is mandatory; missing or invalid identity returns `401`. CORS is not authentication and must not be used as the admission boundary. The source currently sets both flags to `false`; the Access app and custom API hostname do not enable session creation. No production creation flag has been changed.
 
 The separate test-seed route is also fail-closed. `SESSION_TEST_SEED_ENABLED` defaults to `false`; when temporarily enabled, only the canonical Runner OIDC subject can create a test-only record. Test sessions carry `testOnly=true`, are idempotent per run/attempt, have a maximum 10-minute TTL, and can only be started through the guarded route. Disable the flag immediately after a live heartbeat test.
 

@@ -54,6 +54,10 @@ jobs:
         shell: bash
         run: node --test tests/browser_session_api.test.mjs
 
+      - name: Run Cloudflare Access user JWT tests
+        shell: bash
+        run: node --test tests/cloudflare_access.test.mjs
+
       - name: Run Durable Object session store tests
         shell: bash
         run: node --test tests/browser_session_store.test.mjs

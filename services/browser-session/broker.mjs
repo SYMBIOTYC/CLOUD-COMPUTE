@@ -1,5 +1,6 @@
 import { verifyGitHubActionsOidc } from "../control-plane/github-oidc.mjs";
 import { BrowserSessionStore } from "./session-store.mjs";
+import { verifyCloudflareAccessJwt } from "./cloudflare-access.mjs";
 
 export { BrowserSessionStore };
 
@@ -31,6 +32,7 @@ function corsResponse(request, response, env) {
     headers.set("access-control-allow-origin", origin);
     headers.set("access-control-allow-methods", "GET,POST,OPTIONS");
     headers.set("access-control-allow-headers", "authorization,content-type");
+    headers.set("access-control-allow-credentials", "true");
     headers.set("access-control-max-age", "600");
   }
   return new Response(response.body, {
@@ -66,7 +68,7 @@ export function validateTestSeedBody(body) {
 }
 
 export function sessionCreateFailureStatus(result) {
-  if (result?.error === "queue_full" || result?.error === "rate_limited") return 429;
+  if (["queue_full", "rate_limited", "user_session_limit"].includes(result?.error)) return 429;
   return Number.isInteger(result?.status) ? result.status : 503;
 }
 
@@ -109,6 +111,19 @@ async function runnerAuthorized(request, env) {
   return verifyGitHubActionsOidc(bearer(request), options);
 }
 
+async function browserUserIdentity(request, env) {
+  if (!env.SESSION_ACCESS_TEAM_DOMAIN || !env.SESSION_ACCESS_AUDIENCE) {
+    return { error: "session_admission_unconfigured", status: 503 };
+  }
+  const accessToken = request.headers.get("cf-access-jwt-assertion") || "";
+  if (!accessToken) return { error: "authentication_required", status: 401 };
+  const identity = await verifyCloudflareAccessJwt(accessToken, {
+    teamDomain: env.SESSION_ACCESS_TEAM_DOMAIN,
+    audience: env.SESSION_ACCESS_AUDIENCE,
+  });
+  return identity ? { identity } : { error: "invalid_access_identity", status: 401 };
+}
+
 function sessionStore(env) {
   if (!env.SESSION_STORE) throw new Error("session_store_unavailable");
   const id = env.SESSION_STORE.idFromName("browser-session-registry");
@@ -130,11 +145,21 @@ export async function handleBrowserSessionRequest(request, env) {
   if (!url.pathname.startsWith("/v1/browser-sessions")) return null;
   if (!env.SESSION_STORE) return json({ ok: false, error: "session_store_unavailable" }, 503);
 
-  // Public session creation uses a bounded queue and UUID capability IDs; no static bearer secret.
+  // Top-level GET lets the user complete Access login before the site sends a credentialed CORS POST.
+  if (request.method === "GET" && url.pathname === "/v1/browser-sessions") {
+    const authenticated = await browserUserIdentity(request, env);
+    if (authenticated.error) return json({ ok: false, error: authenticated.error }, authenticated.status);
+    return json({ ok: true, authenticated: true });
+  }
+
+  // Session creation is gated twice and requires an independently verified human Access identity.
   if (request.method === "POST" && url.pathname === "/v1/browser-sessions") {
-    if (env.SESSION_CREATE_ENABLED !== "true") {
+    if (env.SESSION_CREATE_ENABLED !== "true" || env.SESSION_ADMISSION_ENABLED !== "true") {
       return json({ ok: false, error: "session_creation_disabled" }, 503);
     }
+    const authenticated = await browserUserIdentity(request, env);
+    if (authenticated.error) return json({ ok: false, error: authenticated.error }, authenticated.status);
+    const { identity } = authenticated;
     let body;
     try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
     const invalid = validateCreateSessionBody(body);
@@ -142,9 +167,11 @@ export async function handleBrowserSessionRequest(request, env) {
     const address = request.headers.get("cf-connecting-ip") || "unknown";
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address));
     const clientKey = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    const userDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`cloudflare-access:${identity.subject}`));
+    const userKey = [...new Uint8Array(userDigest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
     const id = crypto.randomUUID();
     const created = await storeRequest(env, "/sessions/create", "POST", {
-      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds, clientKey,
+      id, idempotencyKey: body.idempotencyKey, ttlSeconds: body.ttlSeconds, clientKey, userKey,
     });
     if (!created.ok) {
       const status = sessionCreateFailureStatus(created);

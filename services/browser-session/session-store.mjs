@@ -17,7 +17,7 @@ export function validCreateRecord(input) {
     && typeof input.idempotencyKey === "string" && uuid.test(input.idempotencyKey)
     && typeof input.clientKey === "string" && sha256.test(input.clientKey)
     && typeof input.userKey === "string" && sha256.test(input.userKey)
-    && Number.isInteger(input.ttlSeconds) && input.ttlSeconds >= 60 && input.ttlSeconds <= 3600;
+    && Number.isInteger(input.ttlSeconds) && input.ttlSeconds >= 60 && input.ttlSeconds <= 21600;
 }
 
 export function expired(record, now = Date.now()) {
@@ -61,7 +61,9 @@ export class BrowserSessionStore {
           status: "starting",
           createdAt: now,
           claimedAt: now,
-          expiresAt: new Date(nowMs + body.ttlSeconds * 1000).toISOString(),
+          // Queued requests expire after 15 minutes; the requested TTL starts on claim.
+          expiresAt: new Date(nowMs + 15 * 60 * 1000).toISOString(),
+          ttlSeconds: body.ttlSeconds,
           startedAt: null,
           stoppedAt: null,
           workflowRunId: body.runId,
@@ -148,7 +150,10 @@ export class BrowserSessionStore {
         const record = queued[0];
         if (!record) return { session: null };
         record.status = "starting";
-        record.claimedAt = new Date().toISOString();
+        const claimedAt = Date.now();
+        record.claimedAt = new Date(claimedAt).toISOString();
+        const requestedTtl = Number.isInteger(record.ttlSeconds) ? record.ttlSeconds : 3600;
+        record.expiresAt = new Date(claimedAt + requestedTtl * 1000).toISOString();
         await txn.put(`session:${record.id}`, record);
         return { session: record };
       });

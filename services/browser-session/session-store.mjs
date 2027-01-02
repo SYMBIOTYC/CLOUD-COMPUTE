@@ -7,6 +7,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const sha256 = /^[0-9a-f]{64}$/i;
 const terminal = new Set(["stopped", "failed"]);
 const MAX_QUEUED_SESSIONS = 5;
+const MAX_ACTIVE_SESSIONS_PER_USER = 2;
 const MAX_CREATES_PER_WINDOW = 5;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 
@@ -15,6 +16,7 @@ export function validCreateRecord(input) {
     && typeof input.id === "string" && uuid.test(input.id)
     && typeof input.idempotencyKey === "string" && uuid.test(input.idempotencyKey)
     && typeof input.clientKey === "string" && sha256.test(input.clientKey)
+    && typeof input.userKey === "string" && sha256.test(input.userKey)
     && Number.isInteger(input.ttlSeconds) && input.ttlSeconds >= 60 && input.ttlSeconds <= 3600;
 }
 
@@ -79,7 +81,7 @@ export class BrowserSessionStore {
       try { body = await request.json(); } catch { return json({ ok: false, error: "invalid_json" }, 400); }
       if (!validCreateRecord(body)) return json({ ok: false, error: "invalid_create" }, 400);
       const result = await this.storage.transaction(async txn => {
-        const idemKey = `idempotency:${body.idempotencyKey}`;
+        const idemKey = `idempotency:${body.userKey}:${body.idempotencyKey}`;
         const existingId = await txn.get(idemKey);
         if (existingId) {
           const existing = await txn.get(`session:${existingId}`);
@@ -88,21 +90,35 @@ export class BrowserSessionStore {
 
         const nowMs = Date.now();
         const rateKey = `rate:${body.clientKey}`;
+        const userRateKey = `user-rate:${body.userKey}`;
         const rate = await txn.get(rateKey);
+        const userRate = await txn.get(userRateKey);
         const currentRate = rate && nowMs - rate.windowStartedAt < RATE_WINDOW_MS
           ? rate
+          : { windowStartedAt: nowMs, count: 0 };
+        const currentUserRate = userRate && nowMs - userRate.windowStartedAt < RATE_WINDOW_MS
+          ? userRate
           : { windowStartedAt: nowMs, count: 0 };
         if (currentRate.count >= MAX_CREATES_PER_WINDOW) {
           return { error: "rate_limited", retryAfterSeconds: Math.ceil((currentRate.windowStartedAt + RATE_WINDOW_MS - nowMs) / 1000) };
         }
+        if (currentUserRate.count >= MAX_CREATES_PER_WINDOW) {
+          return { error: "rate_limited", retryAfterSeconds: Math.ceil((currentUserRate.windowStartedAt + RATE_WINDOW_MS - nowMs) / 1000) };
+        }
 
         const records = await txn.list({ prefix: "session:" });
-        const queued = [...records.values()].filter(record => record.status === "queued" && !expired(record));
+        const values = [...records.values()];
+        const activeForUser = values.filter(record => record.userKey === body.userKey
+          && ["queued", "starting", "running", "stopping"].includes(record.status)
+          && !expired(record));
+        if (activeForUser.length >= MAX_ACTIVE_SESSIONS_PER_USER) return { error: "user_session_limit" };
+        const queued = values.filter(record => record.status === "queued" && !expired(record));
         if (queued.length >= MAX_QUEUED_SESSIONS) return { error: "queue_full" };
 
         const now = new Date(nowMs).toISOString();
         const record = {
           id: body.id,
+          userKey: body.userKey,
           status: "queued",
           createdAt: now,
           expiresAt: new Date(nowMs + body.ttlSeconds * 1000).toISOString(),
@@ -112,7 +128,9 @@ export class BrowserSessionStore {
           lastHeartbeatAt: null,
         };
         currentRate.count += 1;
+        currentUserRate.count += 1;
         await txn.put(rateKey, currentRate);
+        await txn.put(userRateKey, currentUserRate);
         await txn.put(`session:${record.id}`, record);
         await txn.put(idemKey, record.id);
         return { record, reused: false };

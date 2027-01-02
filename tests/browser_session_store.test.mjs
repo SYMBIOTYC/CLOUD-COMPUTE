@@ -31,10 +31,10 @@ function makeStore() {
   return { store: new BrowserSessionStore({ storage }), storage };
 }
 
-const create = (id, idempotencyKey, clientKey = "a".repeat(64)) => new Request("https://store.internal/sessions/create", {
+const create = (id, idempotencyKey, clientKey = "a".repeat(64), userKey = "b".repeat(64)) => new Request("https://store.internal/sessions/create", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ id, idempotencyKey, clientKey, ttlSeconds: 600 }),
+  body: JSON.stringify({ id, idempotencyKey, clientKey, userKey, ttlSeconds: 600 }),
 });
 
 test("Durable Object store atomically deduplicates concurrent idempotent creates", async () => {
@@ -99,7 +99,7 @@ test("public queue rejects more than five pending sessions", async () => {
   for (let i = 1; i <= 5; i++) {
     const id = `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`;
     const key = `7f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a${String(i).padStart(2, "0")}`;
-    const response = await store.fetch(create(id, key, String(i).repeat(64)));
+    const response = await store.fetch(create(id, key, String(i).repeat(64), (String(i)).repeat(64)));
     assert.equal(response.status, 201);
   }
   const full = await store.fetch(create(
@@ -116,7 +116,7 @@ test("public session creation is rate limited per hashed client address", async 
   for (let i = 1; i <= 5; i++) {
     const id = `88888888-8888-4888-8888-${String(i).padStart(12, "0")}`;
     const key = `9f7b89f8-9c8a-4b9f-9f3d-1bba2c0e9a${String(i).padStart(2, "0")}`;
-    assert.equal((await store.fetch(create(id, key, clientKey))).status, 201);
+    assert.equal((await store.fetch(create(id, key, clientKey, String(i).repeat(64)))).status, 201);
   }
   const blocked = await store.fetch(create(
     "99999999-9999-4999-8999-999999999999",
@@ -164,4 +164,65 @@ test("test session seed rejects out-of-range TTL and invalid run attempts", asyn
   }));
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, "invalid_test_seed");
+});
+
+
+test("per-user session cap counts queued and running sessions", async () => {
+  const { store } = makeStore();
+  const userKey = "c".repeat(64);
+  for (let i = 1; i <= 2; i++) {
+    const id = `abababab-abab-4bab-8bab-${String(i).padStart(12, "0")}`;
+    const key = `abababab-abab-4bab-8bab-${String(i + 10).padStart(12, "0")}`;
+    const response = await store.fetch(create(id, key, String(i).repeat(64), userKey));
+    assert.equal(response.status, 201);
+  }
+  const denied = await store.fetch(create(
+    "abababab-abab-4bab-8bab-000000000003",
+    "abababab-abab-4bab-8bab-000000000013",
+    "d".repeat(64),
+    userKey,
+  ));
+  assert.equal(denied.status, 429);
+  assert.equal((await denied.json()).error, "user_session_limit");
+});
+
+test("idempotency keys are scoped to a user, not shared across accounts", async () => {
+  const { store } = makeStore();
+  const key = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
+  const first = await store.fetch(create(
+    "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcd0001", key, "1".repeat(64), "a".repeat(64),
+  ));
+  const second = await store.fetch(create(
+    "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcd0002", key, "2".repeat(64), "b".repeat(64),
+  ));
+  assert.equal(first.status, 201);
+  assert.equal(second.status, 201);
+  const [a, b] = await Promise.all([first.json(), second.json()]);
+  assert.notEqual(a.record.id, b.record.id);
+  assert.equal(a.record.userKey, "a".repeat(64));
+  assert.equal(b.record.userKey, "b".repeat(64));
+});
+
+test("per-user creation rate limit applies across distinct client IP hashes", async () => {
+  const { store } = makeStore();
+  const userKey = "e".repeat(64);
+  for (let i = 1; i <= 5; i++) {
+    const id = `dededede-dede-4ded-8ded-${String(i).padStart(12, "0")}`;
+    const key = `dededede-dede-4ded-8ded-${String(i + 10).padStart(12, "0")}`;
+    const created = await store.fetch(create(id, key, String(i).repeat(64), userKey));
+    assert.equal(created.status, 201);
+    const record = await created.json();
+    const finished = await store.fetch(new Request(`https://store.internal/sessions/${record.record.id}/heartbeat`, {
+      method: "POST", body: JSON.stringify({ runId: i, state: "stopped" }),
+    }));
+    assert.equal(finished.status, 200);
+  }
+  const blocked = await store.fetch(create(
+    "dededede-dede-4ded-8ded-000000000099",
+    "dededede-dede-4ded-8ded-000000000098",
+    "f".repeat(64),
+    userKey,
+  ));
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).error, "rate_limited");
 });

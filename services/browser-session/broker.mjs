@@ -115,13 +115,15 @@ export function controllerOidcOptions(env) {
   if (!env.SESSION_CONTROLLER_OIDC_AUDIENCE
       || !env.SESSION_CONTROLLER_GITHUB_REPOSITORY
       || !env.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF
-      || !env.SESSION_CONTROLLER_GITHUB_SUBJECT) return null;
+      || !env.SESSION_CONTROLLER_GITHUB_SUBJECT
+      || !env.SESSION_CONTROLLER_GITHUB_REPOSITORY_ID) return null;
   return {
     audience: env.SESSION_CONTROLLER_OIDC_AUDIENCE,
     repository: env.SESSION_CONTROLLER_GITHUB_REPOSITORY,
     ref: "refs/heads/main",
     workflowRef: env.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF,
     subject: env.SESSION_CONTROLLER_GITHUB_SUBJECT,
+    repositoryId: env.SESSION_CONTROLLER_GITHUB_REPOSITORY_ID,
     allowedEvents: ["workflow_dispatch"],
   };
 }

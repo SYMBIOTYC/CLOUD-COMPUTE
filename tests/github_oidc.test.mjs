@@ -72,6 +72,24 @@ test("rejects a token issued to another workflow", async () => {
   assert.equal(await verifyGitHubActionsOidc(signed.token, { ...EXPECTED, jwks: signed.jwks, cryptoImpl: webcrypto, nowSeconds: 1796280000 }), false);
 });
 
+test("pins the numeric repository id when configured", async () => {
+  const signed = await signedToken({ repository_id: 1309750444 });
+  assert.equal(await verifyGitHubActionsOidc(signed.token, {
+    ...EXPECTED,
+    repositoryId: 1309750444,
+    jwks: signed.jwks,
+    cryptoImpl: webcrypto,
+    nowSeconds: 1796280000,
+  }), true);
+  assert.equal(await verifyGitHubActionsOidc(signed.token, {
+    ...EXPECTED,
+    repositoryId: 999999,
+    jwks: signed.jwks,
+    cryptoImpl: webcrypto,
+    nowSeconds: 1796280000,
+  }), false);
+});
+
 test("enforces an explicitly restricted OIDC event allowlist", async () => {
   const pushed = await signedToken({ event_name: "push" });
   assert.equal(await verifyGitHubActionsOidc(pushed.token, {

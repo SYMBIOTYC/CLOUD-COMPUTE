@@ -23,7 +23,7 @@ The master orchestrator is `vladleopold/ci-cd`. Its manual workflow `ubuntu-brow
 - The orchestrator then creates a short-lived GitHub App installation token scoped to `SYMBIOTYC/UBUNTU-RUNNER` and `Actions: write`, and dispatches the canonical Runner without sending a session UUID in the dispatch payload.
 - The Runner uses its independent OIDC identity to claim the oldest queued session and to send heartbeats. The App token never leaves the orchestrator.
 
-The controller identity is pinned to repository ID `1309750444`, repository `vladleopold/ci-cd`, branch `refs/heads/main`, workflow ref `vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main`, exact default subject `repo:vladleopold/ci-cd:ref:refs/heads/main`, audience `symbiotyc-browser-session-broker`, and event `workflow_dispatch` only. The verifier also checks the numeric `repository_id` claim. The existing Runner pin remains separate and unchanged.
+The controller identity is pinned to repository ID `1309750444`, repository `vladleopold/ci-cd`, branch `refs/heads/main`, workflow ref `vladleopold/ci-cd/.github/workflows/ubuntu-browser-session.yml@refs/heads/main`, exact default subject `repo:vladleopold@8667483/ci-cd@1309750444:ref:refs/heads/main`, audience `symbiotyc-browser-session-broker`, and event `workflow_dispatch` only. The verifier also checks the numeric `repository_id` claim. The existing Runner pin remains separate and unchanged.
 
 ## Session lifetime
 

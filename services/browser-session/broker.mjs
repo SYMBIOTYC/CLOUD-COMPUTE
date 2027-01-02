@@ -103,7 +103,27 @@ export function runnerOidcOptions(env) {
   };
 }
 
-async function runnerAuthorized(request, env) {
+
+export function controllerOidcOptions(env) {
+  if (!env.SESSION_CONTROLLER_OIDC_AUDIENCE
+      || !env.SESSION_CONTROLLER_GITHUB_REPOSITORY
+      || !env.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF
+      || !env.SESSION_CONTROLLER_GITHUB_SUBJECT) return null;
+  return {
+    audience: env.SESSION_CONTROLLER_OIDC_AUDIENCE,
+    repository: env.SESSION_CONTROLLER_GITHUB_REPOSITORY,
+    ref: "refs/heads/main",
+    workflowRef: env.SESSION_CONTROLLER_GITHUB_WORKFLOW_REF,
+    subject: env.SESSION_CONTROLLER_GITHUB_SUBJECT,
+  };
+}
+
+async function controllerAuthorized(request, env) {
+  const options = controllerOidcOptions(env);
+  if (!options) return false;
+  return verifyGitHubActionsOidc(bearer(request), options);
+}
+\nasync function runnerAuthorized(request, env) {
   const options = runnerOidcOptions(env);
   if (!options) return false;
   return verifyGitHubActionsOidc(bearer(request), options);
